@@ -29,7 +29,7 @@ gem "rotp", "~> 6.3"
 gem "rqrcode", "~> 3.1"
 
 # JWT for OIDC ID tokens
-gem "jwt", "~> 3.1"
+gem "jwt", "~> 3.3"
 
 # WebAuthn for passkey support
 gem "webauthn", "~> 3.0"
