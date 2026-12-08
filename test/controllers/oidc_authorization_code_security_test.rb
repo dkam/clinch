@@ -528,8 +528,10 @@ class OidcAuthorizationCodeSecurityTest < ActionDispatch::IntegrationTest
     end
 
     # Test with almost correct secret (differs by one character)
+    # The secret's last character is random, so swap it for one it isn't:
+    # replacing it with a fixed "X" left the secret unchanged 1 time in 64.
     correct_secret = @plain_client_secret
-    almost_correct = correct_secret[0..-2] + "X"
+    almost_correct = correct_secret[0..-2] + ((correct_secret[-1] == "X") ? "Y" : "X")
 
     times_almost = []
     5.times do
