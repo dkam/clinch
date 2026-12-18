@@ -17,7 +17,7 @@ module Admin
     end
 
     test "show lists API keys issued against a forward auth application" do
-      key = users(:bob).api_keys.create!(name: "rclone sync", application: @app)
+      key = users(:bob).api_keys.create!(name: "rclone sync", application: @app, all_groups: true)
 
       get admin_application_path(@app)
 
@@ -28,7 +28,7 @@ module Admin
     end
 
     test "show marks a revoked key as revoked rather than hiding it" do
-      key = users(:bob).api_keys.create!(name: "old laptop", application: @app)
+      key = users(:bob).api_keys.create!(name: "old laptop", application: @app, all_groups: true)
       key.revoke!
 
       get admin_application_path(@app)
@@ -47,7 +47,7 @@ module Admin
         active: true
       )
       grant_everyone_access(other)
-      users(:bob).api_keys.create!(name: "someone elses key", application: other)
+      users(:bob).api_keys.create!(name: "someone elses key", application: other, all_groups: true)
 
       get admin_application_path(@app)
 
@@ -60,6 +60,20 @@ module Admin
 
       assert_response :success
       assert_select "h3", text: /API Keys/, count: 0
+    end
+
+    test "an admin can let a forward auth application accept access tokens" do
+      assert_not @app.accept_access_tokens?
+
+      get edit_admin_application_path(@app)
+      assert_response :success
+      assert_select "input[type=checkbox][name='application[accept_access_tokens]']"
+
+      patch admin_application_path(@app), params: {application: {accept_access_tokens: "1"}}
+
+      assert @app.reload.accept_access_tokens?
+      get admin_application_path(@app)
+      assert_match "Accepted, when minted for this application", response.body
     end
   end
 end

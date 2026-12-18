@@ -1,0 +1,50 @@
+<div class="max-w-lg mx-auto">
+  <div class="mb-8">
+    <h1 class="text-3xl font-bold text-gray-900 dark:text-gray-100">Edit API Key</h1>
+    <p class="mt-2 text-sm text-gray-600 dark:text-gray-400">
+      For <strong><%= @api_key.application.name %></strong>. The token stays the same; every change is kept in the key's history and emailed to you.
+    </p>
+  </div>
+
+  <div class="bg-white dark:bg-gray-800 shadow sm:rounded-lg">
+    <div class="px-4 py-5 sm:p-6">
+      <%= form_with(model: @api_key, class: "space-y-6") do |f| %>
+        <% if @api_key.errors.any? %>
+          <div class="rounded-md bg-red-50 dark:bg-red-900/30 p-4">
+            <div class="text-sm text-red-700 dark:text-red-300">
+              <ul class="list-disc pl-5 space-y-1">
+                <% @api_key.errors.full_messages.each do |msg| %>
+                  <li><%= msg %></li>
+                <% end %>
+              </ul>
+            </div>
+          </div>
+        <% end %>
+
+        <div>
+          <%= f.label :name, class: "block text-sm font-medium text-gray-700 dark:text-gray-300" %>
+          <%= f.text_field :name, class: "mt-1 block w-full rounded-md border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 shadow-sm focus:border-blue-500 focus:ring-blue-500 sm:text-sm" %>
+        </div>
+
+        <% if @api_key.all_groups? %>
+          <div class="rounded-md bg-amber-50 dark:bg-amber-900/30 p-4 text-sm text-amber-800 dark:text-amber-200">
+            This key carries all of your groups, including any you join later. Once saved, it carries only the groups ticked below.
+          </div>
+        <% end %>
+
+        <%= render "group_fields", f: f, groups: @groups,
+              checked_ids: @api_key.all_groups? ? @groups.map(&:id) : @api_key.group_ids %>
+
+        <p class="text-xs text-gray-500 dark:text-gray-400">
+          Changes apply from the key's next request. A connection that is already open keeps the groups it had until it reconnects.
+        </p>
+
+        <div class="flex items-center justify-end gap-3">
+          <%= link_to "Cancel", api_key_path(@api_key), class: "text-sm font-medium text-gray-700 dark:text-gray-300 hover:text-gray-500 dark:hover:text-gray-400" %>
+          <%= f.submit "Save Changes",
+              class: "inline-flex justify-center rounded-md border border-transparent bg-blue-600 py-2 px-4 text-sm font-medium text-white shadow-sm hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 dark:focus:ring-offset-gray-900" %>
+        </div>
+      <% end %>
+    </div>
+  </div>
+</div>

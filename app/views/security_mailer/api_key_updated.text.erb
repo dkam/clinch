@@ -1,0 +1,13 @@
+Hello,
+
+The API key "<%= @api_key_name %>" was just changed on your Clinch
+account (<%= @user.email_address %>):
+
+<% @change_lines.each do |line| -%>
+- <%= line %>
+<% end -%>
+
+The change applies from the key's next request. A connection that is
+already open keeps what it had until it reconnects.
+
+<%= render "event_metadata" %>

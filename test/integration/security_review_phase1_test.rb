@@ -135,7 +135,7 @@ class SecurityReviewPhase1Test < ActionDispatch::IntegrationTest
     app = Application.create!(name: "CLN17 App", slug: "cln17-app", app_type: "forward_auth",
       domain_pattern: "cln17.example.com", active: true)
     app.allowed_groups << group
-    key = ApiKey.create!(user: user, application: app, name: "cln17 key")
+    key = ApiKey.create!(user: user, application: app, name: "cln17 key", all_groups: true)
 
     # No X-Forwarded-Host and no Host: a proxy misconfiguration that drops the
     # header must not yield identity headers, exactly as the cookie path already

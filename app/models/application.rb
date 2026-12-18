@@ -162,10 +162,13 @@ class Application < ApplicationRecord
   # Default-deny: an empty allowed_groups list means no one gets in.
   # To make an app accessible to "everyone", attach the seeded auto-assign
   # group (or any group every user is in).
-  def user_allowed?(user)
+  #
+  # groups: the groups to judge by when they are fewer than the user's own,
+  # as for an API key that carries only some of its owner's groups.
+  def user_allowed?(user, groups: nil)
     return false unless active?
     return false unless user.active?
-    (user.groups & allowed_groups).any?
+    ((groups || user.groups).to_a & allowed_groups.to_a).any?
   end
 
   # OIDC helpers
@@ -234,14 +237,36 @@ class Application < ApplicationRecord
     DEFAULT_HEADERS.merge(parsed_headers_config.symbolize_keys)
   end
 
+  # The OAuth scope an access token needs for each header to be sent, the
+  # same scope that releases the matching claim at userinfo and introspection.
+  # admin goes with groups because it is read off the user's groups.
+  HEADER_SCOPES = {
+    user: "email",
+    email: "email",
+    name: "profile",
+    username: "profile",
+    groups: "groups",
+    admin: "groups"
+  }.freeze
+
   # Generate headers for a specific user (for ForwardAuth)
-  def headers_for_user(user)
+  #
+  # groups: the groups to report when they are fewer than the user's own, as
+  # for an API key that carries only some of them. Admin is judged by these
+  # too, so a key without an admin group doesn't say "true".
+  #
+  # scopes: for an OAuth access token, the scopes it was granted. A header is
+  # sent only if its HEADER_SCOPES scope is among them. nil, for a session or
+  # an API key, sends every configured header.
+  def headers_for_user(user, groups: nil, scopes: nil)
     headers = {}
     effective = effective_headers
+    groups = (groups || user.groups).to_a
 
     # Only generate headers that are configured (not set to nil/false)
     effective.each do |key, header_name|
       next unless header_name.present?  # Skip disabled headers
+      next if scopes && !scopes.include?(HEADER_SCOPES[key])
 
       case key
       when :user, :email
@@ -251,9 +276,9 @@ class Application < ApplicationRecord
       when :username
         headers[header_name] = user.username if user.username.present?
       when :groups
-        headers[header_name] = user.groups.map(&:name).join(",") if user.groups.any?
+        headers[header_name] = groups.map(&:name).join(",") if groups.any?
       when :admin
-        headers[header_name] = user.admin? ? "true" : "false"
+        headers[header_name] = groups.any?(&:admin?) ? "true" : "false"
       end
     end
 

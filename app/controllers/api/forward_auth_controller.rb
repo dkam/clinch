@@ -5,6 +5,9 @@ module Api
 
     before_action :check_forward_auth_rate_limit
 
+    # Where RFC 9728 puts a resource's metadata, relative to its origin.
+    PROTECTED_RESOURCE_PATH = "/.well-known/oauth-protected-resource"
+
     # GET /api/verify
     # Called by reverse proxies (Traefik, Caddy, nginx) to verify authentication and authorization.
     def verify
@@ -79,6 +82,25 @@ module Api
       head :ok
     end
 
+    # GET /.well-known/oauth-protected-resource
+    # RFC 9728 Protected Resource Metadata for a forward-auth application that
+    # accepts access tokens. The proxy sends this one path on the application's
+    # own origin to clinch, past forward auth, so that an OAuth client turned
+    # away with a 401 can find out where to log in and which resource to ask
+    # for. The application itself serves nothing and knows nothing of it.
+    def resource_metadata
+      app, resource = protected_resource
+      return head :not_found unless app
+
+      render json: {
+        resource: resource,
+        authorization_servers: [OidcJwtService.issuer_url],
+        scopes_supported: OidcScopes::SUPPORTED,
+        bearer_methods_supported: ["header"],
+        resource_name: app.name
+      }
+    end
+
     private
 
     def fa_cache
@@ -124,6 +146,8 @@ module Api
       fa_cache.increment("fa_fail:#{request.remote_ip}", 1, expires_in: RATE_LIMIT_WINDOW)
     end
 
+    # A bearer credential is either a clk_ API key, made for one forward-auth
+    # application, or an OAuth access token minted for this host (ADR 0008).
     def authenticate_bearer_token
       auth_header = request.headers["Authorization"]
       return nil unless auth_header&.start_with?("Bearer ")
@@ -131,11 +155,23 @@ module Api
       token = auth_header.delete_prefix("Bearer ").strip
       if token.blank?
         count_failed_attempt
-        return render_bearer_error("Missing token")
+        return render_bearer_error("Missing token", error: "invalid_request")
       end
 
-      api_key = ApiKey.find_by_token(token)
-      unless api_key&.active?
+      api_key_shaped = token.start_with?(ApiKey::TOKEN_PREFIX)
+
+      api_key = ApiKey.find_by_token(token) if api_key_shaped
+      return authenticate_api_key(api_key) if api_key
+
+      access_token = OidcAccessToken.find_by_presented_token(token)
+      return authenticate_access_token(access_token) if access_token
+
+      count_failed_attempt
+      render_bearer_error(api_key_shaped ? "Invalid or expired API key" : "Invalid or expired token")
+    end
+
+    def authenticate_api_key(api_key)
+      unless api_key.active?
         count_failed_attempt
         return render_bearer_error("Invalid or expired API key")
       end
@@ -167,23 +203,151 @@ module Api
 
       # Re-check group membership at use-time. The ApiKey model only validates
       # access on creation, so a user removed from the app's allowed groups
-      # afterwards must not keep access via an existing key.
-      unless app.user_allowed?(user)
+      # afterwards must not keep access via an existing key. Only the groups
+      # the key carries count, and only they are reported.
+      groups = api_key.effective_groups
+      unless app.user_allowed?(user, groups: groups)
         Rails.logger.info "ForwardAuth: API key '#{api_key.name}' denied - user #{user.email_address} lacks group access to #{app.domain_pattern}"
         return render_bearer_error("Access denied: insufficient group membership")
       end
 
       api_key.touch_last_used!
 
-      headers = app.headers_for_user(user)
+      headers = app.headers_for_user(user, groups: groups)
       headers.each { |key, value| response.headers[key] = value }
 
       Rails.logger.info "ForwardAuth: API key '#{api_key.name}' authenticated user #{user.email_address} for #{forwarded_host}"
       head :ok
     end
 
-    def render_bearer_error(message)
+    # An OAuth access token, from the device flow or any other grant (ADR 0008).
+    # Unlike an API key it was issued to an OIDC client, not to a forward-auth
+    # application, so nothing on the token says which forward-auth application
+    # it may open. That comes from its resource (RFC 8707), which must name
+    # this host: without that, one token would pass every forward-auth
+    # application its user can reach.
+    def authenticate_access_token(access_token)
+      client = access_token.application
+      user = access_token.user
+
+      # The token itself, judged as introspection judges it: live, its client
+      # and user still active, the user still allowed on the client, and the
+      # consent behind it not withdrawn.
+      unless access_token.active? && client.user_allowed?(user) &&
+          OidcUserConsent.exists?(user: user, application: client)
+        count_failed_attempt
+        return render_bearer_error("Invalid or expired token")
+      end
+
+      forwarded_host = request.headers["X-Forwarded-Host"] || request.headers["Host"]
+      if forwarded_host.blank?
+        Rails.logger.info "ForwardAuth: access token from client #{client.name} denied - no host header present"
+        return render_bearer_error("No host header present")
+      end
+
+      # Access is the forward-auth application's to decide, the one that
+      # governs this host, not the client's that the token was issued to.
+      app = forward_auth_app_for(forwarded_host)
+      unless app&.active? && app.accept_access_tokens?
+        return render_bearer_error("Access tokens are not accepted for this domain")
+      end
+
+      unless resource_names_host?(access_token.resource, forwarded_host)
+        Rails.logger.info "ForwardAuth: access token from client #{client.name} denied - resource #{access_token.resource.inspect} is not #{forwarded_host}"
+        return render_bearer_error("Token not valid for this domain")
+      end
+
+      unless app.user_allowed?(user)
+        Rails.logger.info "ForwardAuth: access token denied - user #{user.email_address} lacks group access to #{app.domain_pattern}"
+        return render json: {error: "You do not have permission to access this domain"}, status: :forbidden
+      end
+
+      # The token's scopes decide what it may say about its user, as they do at
+      # userinfo and introspection: no email scope, no user or email header.
+      headers = app.headers_for_user(user, scopes: access_token.scope.to_s.split)
+      headers.each { |key, value| response.headers[key] = value }
+
+      Rails.logger.info "ForwardAuth: access token from client #{client.name} authenticated user #{user.email_address} for #{forwarded_host}"
+      head :ok
+    end
+
+    # True when a token's resource is the origin of the host being reached:
+    # https://tuber.example.com for tuber.example.com, or
+    # http://tuber.internal:8080 for tuber.internal:8080. Forward-auth rules
+    # are per host, so a resource with a path, query or credentials names
+    # something narrower than a host and is refused.
+    def resource_names_host?(resource, host)
+      return false if resource.blank?
+
+      uri = URI.parse(resource)
+      return false unless uri.is_a?(URI::HTTP) && uri.host.present?
+      return false unless uri.path.blank? || uri.path == "/"
+      return false if uri.query || uri.userinfo
+
+      name, port = split_host_port(host)
+      return false unless uri.host.casecmp?(name)
+      uri.port == (port || uri.default_port)
+    rescue URI::InvalidURIError
+      false
+    end
+
+    # "tuber.example.com:8443" → ["tuber.example.com", 8443];
+    # "[::1]:8080" → ["[::1]", 8080]; no port → [host, nil].
+    def split_host_port(host)
+      if (match = host.match(/\A(.+):(\d+)\z/)) && !match[1].end_with?(":")
+        [match[1], match[2].to_i]
+      else
+        [host, nil]
+      end
+    end
+
+    def render_bearer_error(message, error: "invalid_token")
+      response.headers["WWW-Authenticate"] = bearer_challenge(error: error, description: message)
       render json: {error: message}, status: :unauthorized
+    end
+
+    # RFC 6750 §3 challenge. resource_metadata (RFC 9728 §5.1) points an OAuth
+    # client at the metadata for the host it tried to reach, from which it
+    # finds clinch and logs in; it is sent only for an application that
+    # accepts access tokens, since no other has a resource to log in to.
+    def bearer_challenge(error: nil, description: nil)
+      params = []
+      params << %(error="#{error}") if error
+      params << %(error_description="#{description}") if description
+      if (resource = protected_resource&.last)
+        params << %(resource_metadata="#{resource}#{PROTECTED_RESOURCE_PATH}")
+      end
+      params.empty? ? "Bearer" : "Bearer #{params.join(", ")}"
+    end
+
+    # The forward-auth application that governs the requested host and its
+    # resource identifier, when that application accepts access tokens; nil
+    # otherwise. The identifier is the origin the client reached, so it is
+    # what the client must send as resource= to get a token that works here.
+    def protected_resource
+      host = (request.headers["X-Forwarded-Host"] || request.headers["Host"]).to_s.downcase
+      # The host is quoted into a header and a JSON document, so take only a
+      # plain host name or bracketed IP literal, with an optional port.
+      return nil unless host.match?(/\A(?:[a-z0-9.-]+|\[[0-9a-f:.]+\])(?::\d+)?\z/)
+
+      app = forward_auth_app_for(host)
+      return nil unless app&.active? && app.accept_access_tokens?
+
+      scheme = request.headers["X-Forwarded-Proto"].to_s.split(",").first.to_s.strip.downcase
+      scheme = "https" unless %w[http https].include?(scheme)
+
+      name, port = split_host_port(host)
+      default_port = (scheme == "https") ? 443 : 80
+      authority = (port.nil? || port == default_port) ? name : "#{name}:#{port}"
+
+      [app, "#{scheme}://#{authority}"]
+    end
+
+    # A browser asks for HTML when it navigates and can follow a redirect to
+    # the sign-in page. Anything else (a CLI, a script, fetch() from a page)
+    # would only receive that page as an error, so it gets a 401 instead.
+    def browser_request?
+      request.headers["Accept"].to_s.downcase.include?("text/html")
     end
 
     def check_forward_auth_token
@@ -217,6 +381,11 @@ module Api
     def render_unauthorized(reason = nil)
       Rails.logger.info "ForwardAuth: Unauthorized - #{reason}"
       response.headers["X-Auth-Reason"] = reason if reason.present?
+
+      unless browser_request?
+        response.headers["WWW-Authenticate"] = bearer_challenge
+        return render json: {error: "Authentication required"}, status: :unauthorized
+      end
 
       redirect_url = validate_redirect_url(params[:rd])
       base_url = determine_base_url(redirect_url)

@@ -34,6 +34,15 @@ class SecurityMailer < ApplicationMailer
     mail subject: "#{SUBJECT_PREFIX}An API key was created on your account", to: user.email_address
   end
 
+  # changes: what update_with_history returned, {"name" => [from, to],
+  # "groups" => [from, to]}.
+  def api_key_updated(user, name:, changes:, ip:, user_agent:, occurred_at:)
+    assign_context(user, ip, user_agent, occurred_at)
+    @api_key_name = name
+    @change_lines = ApiKeyEvent.describe_changes(changes)
+    mail subject: "#{SUBJECT_PREFIX}An API key was changed on your account", to: user.email_address
+  end
+
   def api_key_revoked(user, name:, ip:, user_agent:, occurred_at:)
     assign_context(user, ip, user_agent, occurred_at)
     @api_key_name = name
