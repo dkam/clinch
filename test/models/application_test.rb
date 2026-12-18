@@ -91,4 +91,48 @@ class ApplicationTest < ActiveSupport::TestCase
     end
     refute OidcDeviceCode.exists?(device_code.id)
   end
+
+  def forward_auth_app(pattern)
+    Application.new(name: "FA", slug: "fa", app_type: "forward_auth", domain_pattern: pattern)
+  end
+
+  test "domain patterns treat everything but * literally" do
+    assert forward_auth_app("app+test.example.com").matches_domain?("app+test.example.com")
+    refute forward_auth_app("app+test.example.com").matches_domain?("appptest.example.com")
+    refute forward_auth_app("foo|bar.example.com").matches_domain?("foo.evil.net")
+    refute forward_auth_app("app?.example.com").matches_domain?("ap.example.com")
+  end
+
+  test "a malformed domain pattern does not raise when matching" do
+    assert_nothing_raised do
+      refute forward_auth_app("app[.example.com").matches_domain?("app.example.com")
+    end
+  end
+
+  test "domain patterns match the whole host, ignoring case and port" do
+    app = forward_auth_app("*.example.com")
+
+    assert app.matches_domain?("App.Example.com:8443")
+    refute app.matches_domain?("app.example.com.evil.net")
+    refute app.matches_domain?("evil.net\napp.example.com")
+    assert forward_auth_app("app-*.example.com").matches_domain?("app-staging.example.com")
+  end
+
+  test "rejects domain patterns that are not host names with * wildcards" do
+    ["app[.example.com", "foo|bar.example.com", "(a|b).example.com", "app+.example.com",
+      "app.example.com/path", "app.example.com:8443", "app..example.com", ".example.com"].each do |pattern|
+      app = forward_auth_app(pattern)
+      refute app.valid?, "expected #{pattern.inspect} to be rejected"
+      assert app.errors[:domain_pattern].any?
+    end
+  end
+
+  test "accepts host names, IP addresses and * wildcards as domain patterns" do
+    ["app.example.com", "*.example.com", "*.*.example.com", "app-*.example.com",
+      "api.*.com", "192.168.1.10", "media_server.lan", "localhost"].each do |pattern|
+      app = forward_auth_app(pattern)
+      app.valid?
+      assert_empty app.errors[:domain_pattern], "expected #{pattern.inspect} to be accepted"
+    end
+  end
 end

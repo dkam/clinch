@@ -14,6 +14,11 @@ class Application < ApplicationRecord
   # access_token_ttl; keep opaque (the default) everywhere else.
   ACCESS_TOKEN_FORMATS = %w[opaque jwt].freeze
 
+  # A forward-auth domain pattern: dot-separated labels of host-name
+  # characters, where * stands for any run of characters within one label.
+  # Underscores are allowed for container and LAN names. See matches_domain?.
+  DOMAIN_PATTERN_FORMAT = /\A[a-z0-9_*-]+(\.[a-z0-9_*-]+)*\z/
+
   # Virtual setters for TTL fields - accept human-friendly durations
   # e.g., "1h", "30m", "1d", or plain numbers "3600"
   def access_token_ttl=(value)
@@ -42,7 +47,9 @@ class Application < ApplicationRecord
   after_save :fix_icon_content_types
 
   has_many :application_groups, dependent: :destroy
-  has_many :allowed_groups, through: :application_groups, source: :group
+  # Destroys the join rows, not the groups, so removing a link runs
+  # ApplicationGroup's after_commit and busts the forward-auth cache (see Group).
+  has_many :allowed_groups, through: :application_groups, source: :group, dependent: :destroy
   has_many :application_user_claims, dependent: :destroy
   has_many :oidc_authorization_codes, dependent: :destroy
   has_many :oidc_device_codes, dependent: :destroy
@@ -64,6 +71,10 @@ class Application < ApplicationRecord
   validates :client_id, uniqueness: {allow_nil: true}
   validates :client_secret, presence: true, on: :create, if: -> { oidc? && confidential_client? }
   validates :domain_pattern, presence: true, uniqueness: {case_sensitive: false}, if: :forward_auth?
+  validates :domain_pattern, format: {
+    with: DOMAIN_PATTERN_FORMAT,
+    message: "must be a host name such as app.example.com, with * for any part of a label (*.example.com)"
+  }, if: -> { forward_auth? && domain_pattern.present? }
   validates :landing_url, format: {with: URI::RFC2396_PARSER.make_regexp(%w[http https]), allow_nil: true, message: "must be a valid URL"}
   validates :backchannel_logout_uri, format: {
     with: URI::RFC2396_PARSER.make_regexp(%w[http https]),
@@ -208,15 +219,18 @@ class Application < ApplicationRecord
   end
 
   # Check if a domain matches this application's pattern (for ForwardAuth)
+  #
+  # The pattern is a host name in which * stands for any run of characters
+  # within one label. Everything else is literal: escaping the whole pattern
+  # keeps a stray +, |, ( or [ from widening the rule (which also widens the
+  # post-login redirect allow-list) or raising RegexpError on every check.
   def matches_domain?(domain)
-    return false if domain.blank? || !forward_auth?
+    return false if domain.blank? || !forward_auth? || domain_pattern.blank?
 
-    pattern = domain_pattern.gsub(".", '\.')
-    pattern = pattern.gsub("*", "[^.]*")
+    pattern = Regexp.escape(domain_pattern).gsub("\\*", "[^.]*")
 
     # A forwarded host can carry a port (app.example.com:8443); patterns don't.
-    regex = Regexp.new("^#{pattern}$", Regexp::IGNORECASE)
-    regex.match?(domain.downcase.sub(/:\d+\z/, ""))
+    /\A#{pattern}\z/i.match?(domain.downcase.sub(/:\d+\z/, ""))
   end
 
   # Policy determination based on user status (for ForwardAuth)

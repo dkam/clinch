@@ -82,10 +82,14 @@ module CspViolationLocalLogger
     end
   end
 
+  # Browsers name the directive with hyphens ("script-src-elem"), and older
+  # ones append its value ("script-src 'self'"). Matching the raw string
+  # against :script_src never succeeded, so every real violation fell through
+  # to DEBUG, below csp_logger's INFO level, and was never written.
   def self.determine_log_level(violated_directive)
     return Logger::INFO unless violated_directive.present?
 
-    case violated_directive.to_sym
+    case violated_directive.to_s.split.first.tr("-", "_").to_sym
     when :script_src, :script_src_elem, :script_src_attr, :frame_src, :child_src
       Logger::WARN  # Higher priority violations
     when :connect_src, :default_src, :style_src, :style_src_elem, :style_src_attr

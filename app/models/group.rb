@@ -2,7 +2,11 @@ class Group < ApplicationRecord
   has_many :user_groups, dependent: :destroy
   has_many :users, through: :user_groups
   has_many :application_groups, dependent: :destroy
-  has_many :applications, through: :application_groups
+  # dependent: :destroy on a :through association destroys the join rows, not
+  # the applications. Without it, `group.applications = [...]` deletes removed
+  # links with delete_all, skipping ApplicationGroup's after_commit, so the
+  # forward-auth cache kept granting access the admin had just taken away.
+  has_many :applications, through: :application_groups, dependent: :destroy
   has_many :api_key_groups, dependent: :delete_all
 
   validates :name, presence: true, uniqueness: {case_sensitive: false}
