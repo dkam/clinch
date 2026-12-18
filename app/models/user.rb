@@ -324,7 +324,12 @@ class User < ApplicationRecord
     oidc_user_consents.includes(:application).each(&:send_backchannel_logout)
     oidc_access_tokens.where(revoked_at: nil).update_all(revoked_at: now)
     oidc_refresh_tokens.where(revoked_at: nil).update_all(revoked_at: now)
-    api_keys.where(revoked_at: nil).update_all(revoked_at: now)
+    live_keys = api_keys.where(revoked_at: nil).to_a
+    api_keys.where(id: live_keys.map(&:id)).update_all(revoked_at: now)
+    live_keys.each do |key|
+      key.event_context = {actor: Current.user}
+      key.record_event!("revoked", {"reason" => "account_deactivated"})
+    end
 
     # Pending grants have not been exchanged for tokens yet; delete them so a
     # code issued moments before deactivation cannot still be redeemed.

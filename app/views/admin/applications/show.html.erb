@@ -246,6 +246,16 @@
             </dd>
           </div>
           <div>
+            <dt class="text-sm font-medium text-gray-500 dark:text-gray-400">OAuth Access Tokens</dt>
+            <dd class="mt-1 text-sm text-gray-900 dark:text-gray-100">
+              <% if @application.accept_access_tokens? %>
+                Accepted, when minted for this application's origin
+              <% else %>
+                Not accepted: browser sessions and API keys only
+              <% end %>
+            </dd>
+          </div>
+          <div>
             <dt class="text-sm font-medium text-gray-500 dark:text-gray-400">Headers Configuration</dt>
             <dd class="mt-1 text-sm text-gray-900 dark:text-gray-100">
               <% if @application.headers_config.present? && @application.headers_config.any? %>

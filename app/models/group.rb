@@ -3,6 +3,7 @@ class Group < ApplicationRecord
   has_many :users, through: :user_groups
   has_many :application_groups, dependent: :destroy
   has_many :applications, through: :application_groups
+  has_many :api_key_groups, dependent: :delete_all
 
   validates :name, presence: true, uniqueness: {case_sensitive: false}
   normalizes :name, with: ->(name) { name.strip.downcase }

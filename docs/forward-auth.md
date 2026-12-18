@@ -115,7 +115,8 @@ end
 - Uses HTTP status codes to communicate authentication state
 
 **Clinch Current Implementation:**
-- Returns `302 Found` directly to login URL
+- Returns `302 Found` directly to login URL, for a browser (a request whose `Accept` includes `text/html`)
+- Returns `401 Unauthorized` with a `WWW-Authenticate: Bearer` challenge to anything else, such as a CLI or `fetch()`, which can't use a sign-in page
 - Includes `rd` (redirect destination) and `rm` (request method) parameters
 - Uses a forward-auth cookie on the root domain for cross-subdomain authentication
 
@@ -127,7 +128,7 @@ end
 2. **Caddy forwards** to `http://clinch:3000/api/verify?rd=https://clinch.example.com`
 3. **Clinch checks session**:
    - **If authenticated**: Returns `200 OK` with user headers
-   - **If not authenticated**: Returns `302 Found` to login URL with redirect parameters
+   - **If not authenticated**: Returns `302 Found` to login URL with redirect parameters (or `401` to a client that doesn't ask for HTML)
 4. **Browser follows redirect** to Clinch login page
 5. **User logs in** (with TOTP if enabled):
    - Rails creates session and sets the forward-auth cookie on the root domain
@@ -163,6 +164,48 @@ users without a username (CVE-2026-30851). Use Caddy 2.11.2 or later.
 **Redirect to Login (302 Found):**
 ```
 Location: https://clinch.example.com/signin?rd=https://metube.example.com/&rm=GET
+```
+
+**Not a browser (401 Unauthorized):**
+```
+WWW-Authenticate: Bearer
+{"error": "Authentication required"}
+```
+
+When the application accepts OAuth access tokens, the challenge also names
+where to find out how to log in:
+```
+WWW-Authenticate: Bearer resource_metadata="https://tuber.example.com/.well-known/oauth-protected-resource"
+```
+
+### Bearer Credentials
+
+`Authorization: Bearer` is checked before any cookie, and takes either:
+
+- a `clk_` **API key**, made by a user for one application. It carries the
+  groups ticked when it was made.
+- an **OAuth access token**, if the application has *Accept OAuth access
+  tokens* on. The token must have been requested with `resource` set to the
+  origin being reached (`https://tuber.example.com`), and its scopes decide
+  which headers are sent. See
+  [ADR 0008](decisions/0008-forward-auth-access-tokens.md).
+
+For a token-accepting application, route the RFC 9728 metadata path to Clinch
+on the application's own origin, past forward auth:
+
+```caddyfile
+tuber.example.com {
+    handle /.well-known/oauth-protected-resource {
+        reverse_proxy clinch:3000
+    }
+    handle {
+        forward_auth clinch:3000 {
+            uri /api/verify
+            copy_headers Remote-User Remote-Groups
+        }
+        reverse_proxy 127.0.0.1:11301
+    }
+}
 ```
 
 ## Caddy Configuration
@@ -202,7 +245,8 @@ metube.example.com {
 # Test forward auth endpoint directly
 curl -v http://localhost:3000/api/verify?rd=https://clinch.example.com
 
-# Should return 302 redirect to login page
+# Should return 401: curl doesn't ask for HTML. Add -H 'Accept: text/html'
+# to see the 302 redirect to the login page a browser gets.
 # Or 200 OK if you have a valid session cookie
 ```
 

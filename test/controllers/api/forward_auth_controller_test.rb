@@ -425,14 +425,18 @@ module Api
       # Authelia returns 401 for XHR, but that may not be suitable for all reverse proxies
     end
 
-    test "should handle requests with JSON Accept headers" do
+    # A client that doesn't ask for HTML can't use a redirect to the sign-in
+    # page, so it gets a 401 it can act on (ADR 0008).
+    test "a request that doesn't accept HTML gets a 401, not a redirect" do
       get "/api/verify", headers: {
         "X-Forwarded-Host" => "test.example.com",
         "Accept" => "application/json"
       }
 
-      assert_response 302
-      # Our implementation still redirects, which is appropriate for reverse proxy scenarios
+      assert_response :unauthorized
+      assert_nil response.location
+      assert_equal "Bearer", response.headers["www-authenticate"]
+      assert_equal "Authentication required", JSON.parse(response.body)["error"]
     end
 
     # Edge Case and Security Tests

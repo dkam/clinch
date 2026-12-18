@@ -1,0 +1,16 @@
+<fieldset>
+  <legend class="block text-sm font-medium text-gray-700 dark:text-gray-300">Groups</legend>
+  <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+    The key carries only the groups you tick. The application sees these, and only these count for access, so leave out any group the key doesn't need, such as an admin group.
+  </p>
+  <div class="mt-2 space-y-2">
+    <%= f.collection_check_boxes :group_ids, groups, :id, :name do |b| %>
+      <div class="flex items-center">
+        <%= b.check_box checked: checked_ids.include?(b.value), class: "h-4 w-4 rounded border-gray-300 dark:border-gray-600 text-blue-600 focus:ring-blue-500" %>
+        <%= b.label class: "ml-2 text-sm text-gray-900 dark:text-gray-100" do %>
+          <%= b.text %><% if b.object.admin? %> <span class="text-xs text-amber-600 dark:text-amber-400">(admin)</span><% end %>
+        <% end %>
+      </div>
+    <% end %>
+  </div>
+</fieldset>

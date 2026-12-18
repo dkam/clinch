@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_10_18_000001) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_14_000003) do
   create_table "active_storage_attachments", force: :cascade do |t|
     t.bigint "blob_id", null: false
     t.datetime "created_at", null: false
@@ -39,7 +39,29 @@ ActiveRecord::Schema[8.1].define(version: 2026_10_18_000001) do
     t.index ["blob_id", "variation_digest"], name: "index_active_storage_variant_records_uniqueness", unique: true
   end
 
+  create_table "api_key_events", force: :cascade do |t|
+    t.string "action", null: false
+    t.string "actor_email"
+    t.integer "api_key_id", null: false
+    t.datetime "created_at", null: false
+    t.json "details", default: {}, null: false
+    t.string "ip_address"
+    t.string "user_agent"
+    t.index ["api_key_id", "created_at"], name: "index_api_key_events_on_api_key_id_and_created_at"
+  end
+
+  create_table "api_key_groups", force: :cascade do |t|
+    t.integer "api_key_id", null: false
+    t.datetime "created_at", null: false
+    t.integer "group_id", null: false
+    t.datetime "updated_at", null: false
+    t.index ["api_key_id", "group_id"], name: "index_api_key_groups_on_api_key_id_and_group_id", unique: true
+    t.index ["api_key_id"], name: "index_api_key_groups_on_api_key_id"
+    t.index ["group_id"], name: "index_api_key_groups_on_group_id"
+  end
+
   create_table "api_keys", force: :cascade do |t|
+    t.boolean "all_groups", default: false, null: false
     t.integer "application_id", null: false
     t.datetime "created_at", null: false
     t.datetime "expires_at"
@@ -79,6 +101,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_10_18_000001) do
   end
 
   create_table "applications", force: :cascade do |t|
+    t.boolean "accept_access_tokens", default: false, null: false
     t.string "access_token_format", default: "opaque", null: false
     t.integer "access_token_ttl", default: 3600
     t.boolean "active", default: true, null: false
@@ -338,6 +361,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_10_18_000001) do
 
   add_foreign_key "active_storage_attachments", "active_storage_blobs", column: "blob_id"
   add_foreign_key "active_storage_variant_records", "active_storage_blobs", column: "blob_id"
+  add_foreign_key "api_key_events", "api_keys", on_delete: :cascade
+  add_foreign_key "api_key_groups", "api_keys", on_delete: :cascade
+  add_foreign_key "api_key_groups", "groups", on_delete: :cascade
   add_foreign_key "api_keys", "applications"
   add_foreign_key "api_keys", "users"
   add_foreign_key "application_groups", "applications"

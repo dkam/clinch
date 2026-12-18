@@ -157,7 +157,7 @@ Works with reverse proxies (Caddy, Traefik, Nginx):
 1. Proxy sends every request to `/api/verify`
 2. Response handling:
    - **200 OK** → Proxy injects headers (`X-Remote-User`, `X-Remote-Groups`, `X-Remote-Email`) and forwards to app
-   - **Any other status** → Proxy returns that response directly to client (typically 302 redirect to login page)
+   - **Any other status** → Proxy returns that response directly to client: a 302 to the login page for a browser, or a 401 with a `WWW-Authenticate: Bearer` challenge for a client that doesn't ask for HTML (a CLI, a script, `fetch()`)
 
 **Note:** ForwardAuth requires applications to run on the same domain as Clinch (e.g., `app.yourdomain.com` with Clinch at `auth.yourdomain.com`) for secure session cookie sharing. Take a look at Authentik if you need multi domain support.
 
@@ -172,9 +172,12 @@ For server-to-server access to ForwardAuth-protected services (e.g., a video pla
 - **Token format:** `clk_<base64>` prefix for easy identification
 - **Storage:** HMAC-SHA256 hashed (plaintext shown once at creation, never stored)
 - **Scope:** Each key is tied to one ForwardAuth application and one user
+- **Groups:** A key carries only the groups ticked for it, and only those reach the application and count for access. A key for a worker can leave out an admin group its owner is in. Keys made before this option existed carry all of their owner's groups until they are edited
+- **Editing:** A key's name and groups can be changed without changing the token, after confirming your password. Each change applies from the key's next request and is emailed to the owner
+- **History:** Each key's page lists when it was made, changed and revoked, by whom and from where. The groups are recorded by name, so the history still reads after a group is renamed or deleted
 - **Expiration:** Optional — set a date or leave blank for no expiry
 - **Auth flow:** `Authorization: Bearer clk_...` header checked before cookie auth
-- **Failure response:** 401 JSON `{"error": "..."}` (no redirect)
+- **Failure response:** 401 JSON `{"error": "..."}` with a `WWW-Authenticate: Bearer` challenge (no redirect)
 
 **Creating an API key:**
 1. Go to **Dashboard → Manage API Keys** (or `/api_keys`)
@@ -190,6 +193,17 @@ curl -H "Authorization: Bearer clk_..." \
 ```
 
 API keys respect the same access controls as browser sessions — the user must have access to the application, the application must be active, and the user's account must be active.
+
+#### Access Tokens (Device Flow)
+
+A ForwardAuth application can also accept OAuth access tokens, so that a command-line tool can log in with the device flow instead of being handed an API key. Turn on **Accept OAuth access tokens** on the application. Then:
+
+- The tool requests its token from an OIDC client with `resource` set to the origin it connects to, such as `resource=https://tuber.example.com`. A token for any other resource, or none, is refused.
+- The user must be allowed on both the OIDC client and the ForwardAuth application.
+- The token's scopes decide which headers are sent: `email` for user and email, `profile` for name and username, `groups` for groups and admin.
+- A tool turned away with a 401 finds where to log in from the challenge's `resource_metadata` (RFC 9728), provided the proxy sends `/.well-known/oauth-protected-resource` on the application's origin to Clinch without forward auth.
+
+See [ADR 0008](docs/decisions/0008-forward-auth-access-tokens.md) for the rules and a Caddy example.
 
 ### SMTP Integration
 Send emails for:

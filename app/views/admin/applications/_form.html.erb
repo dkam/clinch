@@ -293,6 +293,16 @@
       <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">Domain pattern to match. Use * for wildcard subdomains (e.g., *.example.com matches app.example.com, api.example.com, etc.)</p>
     </div>
 
+    <div>
+      <div class="flex items-center">
+        <%= form.check_box :accept_access_tokens, class: "h-4 w-4 rounded border-gray-300 dark:border-gray-600 text-blue-600 focus:ring-blue-500" %>
+        <%= form.label :accept_access_tokens, "Accept OAuth access tokens", class: "ml-2 block text-sm font-medium text-gray-900 dark:text-gray-100" %>
+      </div>
+      <p class="ml-6 mt-1 text-sm text-gray-500 dark:text-gray-400">
+        Lets a command-line tool that logs in with the device flow reach this application, as well as browsers and API keys. The tool must ask for its token with <code class="bg-gray-100 dark:bg-gray-700 dark:text-gray-200 px-1 rounded">resource</code> set to the origin it connects to, such as <code class="bg-gray-100 dark:bg-gray-700 dark:text-gray-200 px-1 rounded">https://app.example.com</code>; a token for any other resource is refused. The token's scopes decide which headers are sent: <code class="bg-gray-100 dark:bg-gray-700 dark:text-gray-200 px-1 rounded">email</code> for user and email, <code class="bg-gray-100 dark:bg-gray-700 dark:text-gray-200 px-1 rounded">profile</code> for name and username, <code class="bg-gray-100 dark:bg-gray-700 dark:text-gray-200 px-1 rounded">groups</code> for groups and admin.
+      </p>
+    </div>
+
     <div data-controller="json-validator" data-json-validator-valid-class="border-green-500 focus:border-green-500 focus:ring-green-500" data-json-validator-invalid-class="border-red-500 focus:border-red-500 focus:ring-red-500" data-json-validator-valid-status-class="text-green-600" data-json-validator-invalid-status-class="text-red-600">
       <%= form.label :headers_config, "Custom Headers Configuration (JSON)", class: "block text-sm font-medium text-gray-700 dark:text-gray-300" %>
       <%= form.text_area :headers_config, value: (application.headers_config.present? && application.headers_config.any? ? JSON.pretty_generate(application.headers_config) : ""), rows: 10,

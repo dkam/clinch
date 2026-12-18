@@ -70,6 +70,15 @@ class SecurityMailerTest < ActionMailer::TestCase
     assert_bodies_contain email, "CI bot"
   end
 
+  test "api_key_updated lists what changed" do
+    email = SecurityMailer.api_key_updated(@user, name: "CI bot",
+      changes: {"groups" => [["everyone"], ["admins", "everyone"]]}, **CONTEXT)
+
+    assert_match(/api key.*changed/i, email.subject)
+    assert_bodies_contain email, "CI bot"
+    assert_bodies_contain email, "Groups added: admins."
+  end
+
   test "api_key_revoked includes the key name" do
     email = SecurityMailer.api_key_revoked(@user, name: "Old token", **CONTEXT)
 

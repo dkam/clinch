@@ -1,13 +1,19 @@
 <div class="max-w-2xl mx-auto" data-controller="clipboard">
   <div class="mb-8">
-    <h1 class="text-3xl font-bold text-gray-900 dark:text-gray-100">API Key Created</h1>
-    <p class="mt-2 text-sm text-gray-600 dark:text-gray-400">
-      Copy your API key now. You won't be able to see it again.
-    </p>
+    <% if @plaintext_token %>
+      <h1 class="text-3xl font-bold text-gray-900 dark:text-gray-100">API Key Created</h1>
+      <p class="mt-2 text-sm text-gray-600 dark:text-gray-400">
+        Copy your API key now. You won't be able to see it again.
+      </p>
+    <% else %>
+      <h1 class="text-3xl font-bold text-gray-900 dark:text-gray-100"><%= @api_key.name %></h1>
+      <p class="mt-2 text-sm text-gray-600 dark:text-gray-400">API key for <%= @api_key.application.name %></p>
+    <% end %>
   </div>
 
   <div class="bg-white dark:bg-gray-800 shadow sm:rounded-lg">
     <div class="px-4 py-5 sm:p-6">
+      <% if @plaintext_token %>
       <div class="rounded-md bg-yellow-50 dark:bg-yellow-900/30 p-4 mb-6">
         <div class="flex">
           <svg class="h-5 w-5 text-yellow-400 mr-3 flex-shrink-0" viewBox="0 0 20 20" fill="currentColor">
@@ -36,23 +42,51 @@
           </button>
         </div>
       </div>
+      <% end %>
 
-      <div class="mt-6 space-y-2 text-sm text-gray-600 dark:text-gray-400">
+      <div class="<%= "mt-6 " if @plaintext_token %>space-y-2 text-sm text-gray-600 dark:text-gray-400">
         <p><strong>Name:</strong> <%= @api_key.name %></p>
         <p><strong>Application:</strong> <%= @api_key.application.name %></p>
+        <p><strong>Groups:</strong> <%= @api_key.all_groups? ? "All of yours, including any you join later" : @api_key.groups.map(&:name).sort.join(", ") %></p>
         <p><strong>Expires:</strong> <%= @api_key.expires_at ? @api_key.expires_at.strftime("%b %d, %Y %H:%M") : "Never" %></p>
+        <% unless @plaintext_token %>
+          <p><strong>Last used:</strong> <%= @api_key.last_used_at ? "#{time_ago_in_words(@api_key.last_used_at)} ago" : "Never" %></p>
+          <p><strong>Status:</strong> <%= @api_key.revoked? ? "Revoked" : (@api_key.expired? ? "Expired" : "Active") %></p>
+        <% end %>
       </div>
 
-      <div class="mt-6 rounded-md bg-gray-50 dark:bg-gray-700 p-4">
-        <p class="text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Usage example:</p>
-        <pre class="text-xs text-gray-600 dark:text-gray-200 overflow-x-auto">curl -H "Authorization: Bearer <%= @plaintext_token %>" \
+      <% if @plaintext_token %>
+        <div class="mt-6 rounded-md bg-gray-50 dark:bg-gray-700 p-4">
+          <p class="text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Usage example:</p>
+          <pre class="text-xs text-gray-600 dark:text-gray-200 overflow-x-auto">curl -H "Authorization: Bearer <%= @plaintext_token %>" \
      -H "X-Forwarded-Host: your-app.example.com" \
      <%= request.base_url %>/api/verify</pre>
-      </div>
+        </div>
+      <% end %>
 
       <div class="mt-8">
-        <%= link_to "Done", api_keys_path,
+        <h2 class="text-base font-semibold text-gray-900 dark:text-gray-100">History</h2>
+        <ol class="mt-3 space-y-3">
+          <% @api_key.events.reverse.each do |event| %>
+            <li class="text-sm" id="<%= dom_id(event) %>">
+              <div class="text-gray-900 dark:text-gray-100"><%= event.description.join(" ") %></div>
+              <div class="text-xs text-gray-500 dark:text-gray-400">
+                <%= event.created_at.strftime("%b %d, %Y %H:%M") %>
+                <% if event.actor_email.present? %>· by <%= event.actor_email %><% end %>
+                <% if event.ip_address.present? %>· from <%= event.ip_address %><% end %>
+              </div>
+            </li>
+          <% end %>
+        </ol>
+      </div>
+
+      <div class="mt-8 flex items-center gap-3">
+        <%= link_to (@plaintext_token ? "Done" : "Back to API Keys"), api_keys_path,
             class: "inline-flex justify-center rounded-md border border-transparent bg-blue-600 py-2 px-4 text-sm font-medium text-white shadow-sm hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 dark:focus:ring-offset-gray-900" %>
+        <% if @api_key.active? && !@plaintext_token %>
+          <%= link_to "Edit", edit_api_key_path(@api_key),
+              class: "inline-flex justify-center rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 py-2 px-4 text-sm font-medium text-gray-700 dark:text-gray-200 shadow-sm hover:bg-gray-50 dark:hover:bg-gray-600" %>
+        <% end %>
       </div>
     </div>
   </div>

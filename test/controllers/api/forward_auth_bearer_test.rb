@@ -12,7 +12,7 @@ module Api
         active: true
       )
       grant_everyone_access(@app)
-      @api_key = @user.api_keys.create!(name: "Test Key", application: @app)
+      @api_key = @user.api_keys.create!(name: "Test Key", application: @app, all_groups: true)
       @token = @api_key.plaintext_token
     end
 
@@ -94,7 +94,7 @@ module Api
       wildcard = grant_everyone_access(Application.create!(name: "Everything", slug: "everything", app_type: "forward_auth", domain_pattern: "*.example.com", active: true))
       grafana = Application.create!(name: "Grafana", slug: "grafana", app_type: "forward_auth", domain_pattern: "grafana.example.com", active: true)
       grafana.allowed_groups << groups(:admin_group)
-      token = @user.api_keys.create!(name: "Everything Key", application: wildcard).plaintext_token
+      token = @user.api_keys.create!(name: "Everything Key", application: wildcard, all_groups: true).plaintext_token
 
       get "/api/verify", headers: {
         "Authorization" => "Bearer #{token}",
@@ -164,7 +164,7 @@ module Api
       restricted_app.allowed_groups << group
       @user.groups << group
 
-      key = @user.api_keys.create!(name: "Restricted Key", application: restricted_app)
+      key = @user.api_keys.create!(name: "Restricted Key", application: restricted_app, all_groups: true)
       token = key.plaintext_token
 
       # Sanity: access works while membership stands.
@@ -218,6 +218,87 @@ module Api
 
       assert_response :ok
       assert_equal @user.email_address, response.headers["x-remote-user"]
+    end
+
+    # --- Groups a key carries ---------------------------------------------
+
+    test "a key reports only the groups it carries, and admin by those groups" do
+      alice = users(:alice) # in everyone and the admin group
+      key = alice.api_keys.create!(name: "Worker", application: @app, groups: [groups(:everyone)])
+
+      get "/api/verify", headers: {
+        "Authorization" => "Bearer #{key.plaintext_token}",
+        "X-Forwarded-Host" => "webdav.example.com"
+      }
+
+      assert_response :ok
+      assert_equal "everyone", response.headers["x-remote-groups"]
+      assert_equal "false", response.headers["x-remote-admin"]
+    end
+
+    test "an admin's key that carries the admin group says so" do
+      alice = users(:alice)
+      key = alice.api_keys.create!(name: "Admin CLI", application: @app, groups: [groups(:everyone), groups(:admin_group)])
+
+      get "/api/verify", headers: {
+        "Authorization" => "Bearer #{key.plaintext_token}",
+        "X-Forwarded-Host" => "webdav.example.com"
+      }
+
+      assert_response :ok
+      assert_equal [groups(:admin_group).name, "everyone"].sort, response.headers["x-remote-groups"].split(",").sort
+      assert_equal "true", response.headers["x-remote-admin"]
+    end
+
+    test "an edit to a key's groups applies on its next request" do
+      alice = users(:alice)
+      key = alice.api_keys.create!(name: "Worker", application: @app, groups: [groups(:everyone)])
+      verify = -> {
+        get "/api/verify", headers: {"Authorization" => "Bearer #{key.plaintext_token}", "X-Forwarded-Host" => "webdav.example.com"}
+        response.headers["x-remote-admin"]
+      }
+
+      assert_equal "false", verify.call
+      key.update_with_history(name: "Worker", group_ids: [groups(:everyone).id, groups(:admin_group).id])
+      assert_equal "true", verify.call
+      key.update_with_history(name: "Worker", group_ids: [groups(:everyone).id])
+      assert_equal "false", verify.call
+    end
+
+    test "a key loses access when its owner leaves the group it relies on" do
+      key = @user.api_keys.create!(name: "Worker", application: @app, groups: [groups(:everyone)])
+      @user.groups.delete(groups(:everyone))
+
+      get "/api/verify", headers: {
+        "Authorization" => "Bearer #{key.plaintext_token}",
+        "X-Forwarded-Host" => "webdav.example.com"
+      }
+
+      assert_response :unauthorized
+      assert_equal "Access denied: insufficient group membership", JSON.parse(response.body)["error"]
+    end
+
+    test "a key without the application's group is refused even when its owner has it" do
+      @app.allowed_groups = [groups(:editor_group)]
+      key = @user.api_keys.create!(name: "Editor", application: @app, groups: [groups(:editor_group)])
+      key.api_key_groups.delete_all
+
+      get "/api/verify", headers: {
+        "Authorization" => "Bearer #{key.plaintext_token}",
+        "X-Forwarded-Host" => "webdav.example.com"
+      }
+
+      assert_response :unauthorized
+    end
+
+    test "refusals carry a bearer challenge" do
+      get "/api/verify", headers: {
+        "Authorization" => "Bearer clk_totally_bogus_token",
+        "X-Forwarded-Host" => "webdav.example.com"
+      }
+
+      assert_equal 'Bearer error="invalid_token", error_description="Invalid or expired API key"',
+        response.headers["www-authenticate"]
     end
   end
 end

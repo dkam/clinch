@@ -48,13 +48,16 @@ Rails.application.routes.draw do
   post "/device", to: "device_authorizations#verify"
 
   # ForwardAuth / Trusted Header SSO
+  # RFC 9728 metadata for a forward-auth application that accepts access
+  # tokens, reached on that application's own origin (ADR 0008).
+  get "/.well-known/oauth-protected-resource", to: "api/forward_auth#resource_metadata"
   namespace :api do
     get "/verify", to: "forward_auth#verify"
     post "/csp-violation-report", to: "csp#violation_report"
   end
 
   # Authenticated routes
-  resources :api_keys, only: [:index, :new, :create, :show, :destroy]
+  resources :api_keys, only: [:index, :new, :create, :show, :edit, :update, :destroy]
 
   root "dashboard#index"
   resource :profile, only: [:show, :update] do

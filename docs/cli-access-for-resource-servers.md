@@ -15,6 +15,12 @@ app-agnostic, stdlib-only, and meant to be copied; the server half is
 `ApplicationController#valid_api_auth?`. `c2a2/docs/ai-production-access.md` is the
 narrative version.
 
+**If your app sits behind forward auth** rather than validating tokens itself,
+skip the server side below: turn on *Accept OAuth access tokens* on its
+forward-auth application and have the CLI request `resource=<the app's origin>`.
+Clinch checks the token at `/api/verify` and sends the usual identity headers.
+See [ADR 0008](decisions/0008-forward-auth-access-tokens.md).
+
 ---
 
 ## What you are building
