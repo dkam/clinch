@@ -33,6 +33,12 @@ Rails.application.configure do
   # Force all access to the app over SSL, use Strict-Transport-Security, and use secure cookies.
   config.force_ssl = true
 
+  # The __Host- prefix makes the browser refuse this cookie from anywhere but
+  # this host. Without it an app on a sibling subdomain (which is same-site, so
+  # SameSite doesn't help) could set its own session cookie for this host, and
+  # with it a CSRF token it knows that would still be valid after sign-in.
+  config.session_store :cookie_store, key: "__Host-clinch_session", secure: true
+
   # Additional security headers (beyond Rails defaults)
   # Note: Rails already sets X-Content-Type-Options: nosniff by default
   # Note: Permissions-Policy is configured in config/initializers/permissions_policy.rb

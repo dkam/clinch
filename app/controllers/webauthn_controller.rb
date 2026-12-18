@@ -147,7 +147,9 @@ class WebauthnController < ApplicationController
 
   # GET /webauthn/check
   # Check if user has WebAuthn credentials (for login page detection)
-  # Security: Returns identical responses for non-existent users to prevent enumeration
+  # Security: a user without a passkey gets the same response as no user at
+  # all. A user with one is necessarily revealed: the login page offers the
+  # passkey only after hearing that it exists. Rate limited (10/min/IP).
   def check
     email = params[:email]&.strip&.downcase
 
@@ -158,18 +160,19 @@ class WebauthnController < ApplicationController
 
     user = User.find_by(email_address: email)
 
-    # Security: Return identical response for non-existent users
-    # Combined with rate limiting (10/min), this prevents account enumeration
     if user.nil?
       render json: {has_webauthn: false, requires_webauthn: false}
       return
     end
 
-    # Only return minimal necessary info - no user_id or preferred_method
+    # Exactly these two keys, as for no user: anything more (TOTP status, say)
+    # would tell an existing account from a missing one. requires_webauthn is
+    # only said alongside has_webauthn — an admin can require a passkey before
+    # the user has one, and the login page ignores it without has_webauthn.
+    has_webauthn = user.can_authenticate_with_webauthn?
     render json: {
-      has_webauthn: user.can_authenticate_with_webauthn?,
-      requires_webauthn: user.require_webauthn?,
-      has_totp: user.totp_enabled?
+      has_webauthn: has_webauthn,
+      requires_webauthn: has_webauthn && user.require_webauthn?
     }
   end
 

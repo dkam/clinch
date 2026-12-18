@@ -54,11 +54,15 @@ class OidcRefreshToken < ApplicationRecord
   # Also revoke every access token issued within the family: on a detected reuse
   # attack the stolen chain's access tokens must not remain usable at /userinfo
   # until they expire.
+  #
+  # Rotation never changes a token's user or application, so the family is
+  # looked up within them too: should two chains ever draw the same random
+  # family id, reuse of one must not revoke the other user's tokens.
   def revoke_family!
     return unless token_family_id.present?
 
     now = Time.current
-    family = OidcRefreshToken.in_family(token_family_id)
+    family = OidcRefreshToken.in_family(token_family_id).where(user_id: user_id, application_id: application_id)
     access_token_ids = family.pluck(:oidc_access_token_id).compact.uniq
 
     family.update_all(revoked_at: now)
@@ -83,7 +87,9 @@ class OidcRefreshToken < ApplicationRecord
 
   def set_token_family_id
     # Use a random ID to group tokens in the same rotation chain
-    # This helps detect token reuse attacks
-    self.token_family_id ||= SecureRandom.random_number(2**31)
+    # This helps detect token reuse attacks. 62 bits, not 31: at 31 bits two
+    # chains share an id by the time ~50k have been issued. SQLite integer
+    # columns hold 64 bits, so no schema change was needed.
+    self.token_family_id ||= SecureRandom.random_number(2**62)
   end
 end

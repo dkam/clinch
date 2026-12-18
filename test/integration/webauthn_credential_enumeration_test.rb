@@ -104,4 +104,33 @@ class WebauthnCredentialEnumerationTest < ActionDispatch::IntegrationTest
 
     user.destroy
   end
+
+  # The login page asks /webauthn/check about any typed email. An account
+  # without a passkey must get the same answer as no account, whatever else
+  # it has set up.
+  test "webauthn check answers alike for a missing account and one without a passkey" do
+    get "/webauthn/check", params: {email: "nobody@example.com"}
+    missing = JSON.parse(response.body)
+
+    user = User.create!(email_address: "nopasskey@example.com", password: "password123")
+    user.enable_totp!
+    user.update!(webauthn_required: true)
+
+    get "/webauthn/check", params: {email: "nopasskey@example.com"}
+    assert_equal missing, JSON.parse(response.body)
+  end
+
+  test "webauthn check reports a passkey and its requirement" do
+    user = User.create!(email_address: "haspasskey@example.com", password: "password123", webauthn_required: true)
+    user.webauthn_credentials.create!(
+      external_id: Base64.urlsafe_encode64("check_credential"),
+      public_key: Base64.urlsafe_encode64("public_key"),
+      sign_count: 0,
+      nickname: "Key",
+      authenticator_type: "platform"
+    )
+
+    get "/webauthn/check", params: {email: "haspasskey@example.com"}
+    assert_equal({"has_webauthn" => true, "requires_webauthn" => true}, JSON.parse(response.body))
+  end
 end
