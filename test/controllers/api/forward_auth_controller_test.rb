@@ -58,7 +58,7 @@ module Api
     end
 
     test "should return 403 when no rule matches (fail-closed security)" do
-      sign_in_to_forward_auth_as(@user)
+      sign_in_to_forward_auth_as(@user, host: "unknown.example.com")
 
       get "/api/verify", headers: {"X-Forwarded-Host" => "unknown.example.com"}
 
@@ -67,7 +67,7 @@ module Api
     end
 
     test "should return 403 when rule exists but is inactive" do
-      sign_in_to_forward_auth_as(@user)
+      sign_in_to_forward_auth_as(@user, host: "inactive.example.com")
 
       get "/api/verify", headers: {"X-Forwarded-Host" => "inactive.example.com"}
 
@@ -98,14 +98,16 @@ module Api
     # Domain Pattern Tests
     test "should match wildcard domains correctly" do
       grant_everyone_access Application.create!(name: "Wildcard App", slug: "wildcard-app", app_type: "forward_auth", domain_pattern: "*.example.com", active: true)
-      sign_in_to_forward_auth_as(@user)
+      session = sign_in_to_forward_auth_as(@user, host: "app.example.com")
 
       get "/api/verify", headers: {"X-Forwarded-Host" => "app.example.com"}
       assert_response 200
 
+      give_forward_auth_cookie(session, "api.example.com")
       get "/api/verify", headers: {"X-Forwarded-Host" => "api.example.com"}
       assert_response 200
 
+      give_forward_auth_cookie(session, "other.com")
       get "/api/verify", headers: {"X-Forwarded-Host" => "other.com"}
       assert_response 403  # No rule configured - fail-closed
       assert_equal "No authentication rule configured for this domain", response.headers["x-auth-reason"]
@@ -115,11 +117,12 @@ module Api
       grant_everyone_access Application.create!(name: "Everything", slug: "everything", app_type: "forward_auth", domain_pattern: "*.example.com", active: true)
       grafana = Application.create!(name: "Grafana", slug: "grafana", app_type: "forward_auth", domain_pattern: "grafana.example.com", active: true)
       grafana.allowed_groups << @group
-      sign_in_to_forward_auth_as(@user)  # Not in @group
+      session = sign_in_to_forward_auth_as(@user, host: "grafana.example.com")  # Not in @group
 
       get "/api/verify", headers: {"X-Forwarded-Host" => "grafana.example.com"}
       assert_response 403
 
+      give_forward_auth_cookie(session, "wiki.example.com")
       get "/api/verify", headers: {"X-Forwarded-Host" => "wiki.example.com"}
       assert_response 200
     end
@@ -134,11 +137,12 @@ module Api
 
     test "should match exact domains correctly" do
       grant_everyone_access Application.create!(name: "Exact App", slug: "exact-app", app_type: "forward_auth", domain_pattern: "api.example.com", active: true)
-      sign_in_to_forward_auth_as(@user)
+      session = sign_in_to_forward_auth_as(@user, host: "api.example.com")
 
       get "/api/verify", headers: {"X-Forwarded-Host" => "api.example.com"}
       assert_response 200
 
+      give_forward_auth_cookie(session, "app.api.example.com")
       get "/api/verify", headers: {"X-Forwarded-Host" => "app.api.example.com"}
       assert_response 403  # No rule configured - fail-closed
       assert_equal "No authentication rule configured for this domain", response.headers["x-auth-reason"]
@@ -170,7 +174,7 @@ module Api
           groups: "X-WEBAUTH-ROLES"
         }
       )
-      sign_in_to_forward_auth_as(@user)
+      sign_in_to_forward_auth_as(@user, host: "custom.example.com")
 
       get "/api/verify", headers: {"X-Forwarded-Host" => "custom.example.com"}
 
@@ -191,7 +195,7 @@ module Api
         active: true,
         headers_config: {user: "", email: "", name: "", groups: "", admin: ""}
       )
-      sign_in_to_forward_auth_as(@user)
+      sign_in_to_forward_auth_as(@user, host: "noheaders.example.com")
 
       get "/api/verify", headers: {"X-Forwarded-Host" => "noheaders.example.com"}
 
@@ -224,7 +228,7 @@ module Api
         active: true,
         headers_config: {groups: ""}
       )
-      sign_in_to_forward_auth_as(@user)
+      sign_in_to_forward_auth_as(@user, host: "hidden.example.com")
 
       get "/api/verify", headers: {"X-Forwarded-Host" => "hidden.example.com"}
 
@@ -265,7 +269,7 @@ module Api
     end
 
     test "should handle requests without any host headers" do
-      sign_in_to_forward_auth_as(@user)
+      sign_in_to_forward_auth_as(@user, host: "www.example.com")
 
       get "/api/verify"
 
@@ -279,11 +283,12 @@ module Api
     test "should fail closed and emit no identity headers when host is absent" do
       sign_in_to_forward_auth_as(@user)
 
-      # Blank both host sources so forwarded_host is not present.
+      # Blank both host sources so forwarded_host is not present. A cookie
+      # names the host it was issued for, so none counts without one.
       get "/api/verify", headers: {"X-Forwarded-Host" => "", "Host" => ""}
 
-      assert_response 403
-      assert_equal "No host header present", response.headers["x-auth-reason"]
+      assert_response :redirect
+      assert_equal "No session cookie", response.headers["x-auth-reason"]
       assert_nil response.headers["X-Remote-User"]
       assert_nil response.headers["X-Remote-Groups"]
     end
@@ -291,7 +296,7 @@ module Api
     # Security Tests
     test "should handle very long domain names" do
       long_domain = "a" * 250 + ".example.com"
-      sign_in_to_forward_auth_as(@user)
+      sign_in_to_forward_auth_as(@user, host: long_domain)
 
       get "/api/verify", headers: {"X-Forwarded-Host" => long_domain}
 
@@ -480,7 +485,7 @@ module Api
     end
 
     test "should handle unicode in X-Forwarded-Host" do
-      sign_in_to_forward_auth_as(@user)
+      sign_in_to_forward_auth_as(@user, host: "测试.example.com")
 
       get "/api/verify", headers: {
         "X-Forwarded-Host" => "测试.example.com"
@@ -530,25 +535,17 @@ module Api
       assert_equal @user.email_address, response.headers["x-remote-user"]
     end
 
-    test "should handle concurrent requests with same session" do
-      sign_in_to_forward_auth_as(@user)
+    test "should handle one session across several hosts" do
+      session = sign_in_to_forward_auth_as(@user)
 
-      # Simulate multiple concurrent requests
-      threads = []
-      results = []
-
+      # One after another: the test's single cookie jar holds one app's
+      # cookie at a time, where a browser keeps one per host.
       5.times do |i|
-        threads << Thread.new do
-          get "/api/verify", headers: {"X-Forwarded-Host" => "app#{i}.example.com"}
-          results << {status: response.status}
-        end
-      end
+        give_forward_auth_cookie(session, "app#{i}.example.com")
+        get "/api/verify", headers: {"X-Forwarded-Host" => "app#{i}.example.com"}
 
-      threads.each(&:join)
-
-      # All requests should be denied (no rules configured for these domains)
-      results.each do |result|
-        assert_equal 403, result[:status]
+        # Denied: no rules configured for these domains
+        assert_response 403
       end
     end
 
@@ -563,7 +560,7 @@ module Api
     end
 
     test "should handle null byte injection in headers" do
-      sign_in_to_forward_auth_as(@user)
+      sign_in_to_forward_auth_as(@user, host: "test.example.com\0.evil.com")
 
       get "/api/verify", headers: {
         "X-Forwarded-Host" => "test.example.com\0.evil.com"
@@ -629,7 +626,7 @@ module Api
 
     test "should not count a forbidden request as a failure" do
       cache = Rails.application.config.forward_auth_cache
-      sign_in_to_forward_auth_as(@user)
+      sign_in_to_forward_auth_as(@user, host: "unknown.example.com")
 
       get "/api/verify", headers: {"X-Forwarded-Host" => "unknown.example.com"}
       assert_response 403
@@ -725,7 +722,7 @@ module Api
         domain_pattern: "media.example.com", active: true)
       app.allowed_groups << group
 
-      sign_in_to_forward_auth_as(user)
+      sign_in_to_forward_auth_as(user, host: "media.example.com")
       get "/api/verify", headers: {"X-Forwarded-Host" => "media.example.com"}
       assert_response 200
 
@@ -743,7 +740,7 @@ module Api
         domain_pattern: "media.example.com", active: true)
       app.allowed_groups << group
 
-      sign_in_to_forward_auth_as(user)
+      sign_in_to_forward_auth_as(user, host: "media.example.com")
       get "/api/verify", headers: {"X-Forwarded-Host" => "media.example.com"}
       assert_response 200
 
@@ -952,12 +949,13 @@ module Api
 
     # Performance and Load Tests
     test "should handle requests efficiently under load" do
-      sign_in_to_forward_auth_as(@user)
+      session = sign_in_to_forward_auth_as(@user)
 
       start_time = Time.current
       request_count = 10
 
       request_count.times do |i|
+        give_forward_auth_cookie(session, "app#{i}.example.com")
         get "/api/verify", headers: {"X-Forwarded-Host" => "app#{i}.example.com"}
         assert_response 403  # No rules configured for these domains
       end

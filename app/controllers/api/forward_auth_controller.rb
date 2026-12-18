@@ -14,8 +14,10 @@ module Api
       bearer_result = authenticate_bearer_token
       return bearer_result if bearer_result
 
-      session_id = check_forward_auth_token
-      session_id ||= extract_session_id
+      # A browser arriving from sign-in carries a one-time token, exchanged
+      # below for this host's cookie. Any other has the cookie, or nothing.
+      token_session_id = redeem_forward_auth_token
+      session_id = token_session_id || app_cookie_session_id
 
       unless session_id
         return render_unauthorized("No session cookie")
@@ -24,12 +26,14 @@ module Api
       session = Session.includes(user: :groups).find_by(id: session_id)
       unless session
         count_failed_attempt
+        delete_app_cookie
         return render_unauthorized("Invalid session")
       end
 
       if session.expired?
         session.destroy
         count_failed_attempt
+        delete_app_cookie
         return render_unauthorized("Session expired")
       end
 
@@ -71,6 +75,19 @@ module Api
         # access control, so reject instead.
         Rails.logger.info "ForwardAuth: Access denied - no host header present"
         return render_forbidden("No host header present")
+      end
+
+      # The token becomes a cookie for this host only after the check above,
+      # so a user can't collect one for an app they may not use. The browser
+      # is sent on to the same URL without the token, taking the cookie: the
+      # proxy hands a redirect back to the browser whole, headers and all.
+      if token_session_id
+        write_app_cookie(session, forwarded_host)
+        Rails.logger.info "ForwardAuth: one-time token exchanged for #{forwarded_host}'s cookie for user #{user.email_address}"
+        if (location = url_without_forward_auth_token)
+          return redirect_to location, allow_other_host: true, status: :found
+        end
+        Rails.logger.info "ForwardAuth: one-time token used for #{forwarded_host}, but X-Forwarded-Uri gave no path to send the browser on to"
       end
 
       # Reaching here implies a matching, active application was resolved above
@@ -325,17 +342,15 @@ module Api
     # otherwise. The identifier is the origin the client reached, so it is
     # what the client must send as resource= to get a token that works here.
     def protected_resource
-      host = (request.headers["X-Forwarded-Host"] || request.headers["Host"]).to_s.downcase
+      host = forwarded_host_header.to_s.downcase
       # The host is quoted into a header and a JSON document, so take only a
       # plain host name or bracketed IP literal, with an optional port.
-      return nil unless host.match?(/\A(?:[a-z0-9.-]+|\[[0-9a-f:.]+\])(?::\d+)?\z/)
+      return nil unless host.match?(PLAIN_HOST)
 
       app = forward_auth_app_for(host)
       return nil unless app&.active? && app.accept_access_tokens?
 
-      scheme = request.headers["X-Forwarded-Proto"].to_s.split(",").first.to_s.strip.downcase
-      scheme = "https" unless %w[http https].include?(scheme)
-
+      scheme = forwarded_scheme
       name, port = split_host_port(host)
       default_port = (scheme == "https") ? 443 : 80
       authority = (port.nil? || port == default_port) ? name : "#{name}:#{port}"
@@ -350,21 +365,43 @@ module Api
       request.headers["Accept"].to_s.downcase.include?("text/html")
     end
 
-    def check_forward_auth_token
-      token = params[:fa_token]
-      return nil if token.blank?
+    def forwarded_host_header
+      request.headers["X-Forwarded-Host"] || request.headers["Host"]
+    end
+
+    # The path and query the browser asked the proxy for.
+    def forwarded_uri
+      request.headers["X-Forwarded-Uri"].to_s
+    end
+
+    def forwarded_scheme
+      scheme = request.headers["X-Forwarded-Proto"].to_s.split(",").first.to_s.strip.downcase
+      %w[http https].include?(scheme) ? scheme : "https"
+    end
+
+    # The one-time token sign-in sends the browser back with. Caddy's plain
+    # `uri /api/verify` passes the app's query string on, so it arrives as a
+    # parameter too; Traefik, and Caddy given a query of its own, put it only
+    # in X-Forwarded-Uri.
+    def presented_forward_auth_token
+      query = forwarded_uri.split("?", 2)[1].to_s
+      token = query.split("&").filter_map { |pair| pair.split("=", 2).then { |key, value| value if key == "fa_token" } }.first
+      token ||= params[:fa_token]
+      token if token.is_a?(String) && token.present?
+    end
+
+    # The session a one-time token stands for, using the token up. nil when
+    # there is none, or it was issued for another host: that one is left for
+    # its own host to redeem within its 60 seconds.
+    def redeem_forward_auth_token
+      token = presented_forward_auth_token
+      return nil unless token
 
       cached = Rails.cache.read("forward_auth_token:#{token}")
       return nil unless cached.is_a?(Hash)
 
-      # The token is bound to the host that created it. If the request is
-      # arriving at a different host, refuse — and do NOT burn the cache
-      # entry, so that the legitimate destination can still redeem within
-      # the 60s TTL.
-      request_host = (request.headers["X-Forwarded-Host"] || request.headers["Host"])
-        .to_s.sub(/:\d+\z/, "").downcase
-      return nil if request_host.blank?
-      return nil unless cached[:host] == request_host
+      request_host = forward_auth_host(forwarded_host_header)
+      return nil if request_host.blank? || cached[:host] != request_host
 
       session = Session.find_by(id: cached[:session_id])
       return nil unless session && !session.expired?
@@ -373,9 +410,56 @@ module Api
       cached[:session_id]
     end
 
-    # Not the session cookie, which stays on the auth host (CLN-10).
-    def extract_session_id
-      cookies.signed[FORWARD_AUTH_COOKIE]
+    # The session named by this host's cookie, if the cookie was issued for
+    # this host. One copied from another app names that app's host instead.
+    def app_cookie_session_id
+      value = cookies.signed[forward_auth_app_cookie_name]
+      return nil unless value.is_a?(Hash)
+
+      host = forward_auth_host(forwarded_host_header)
+      return nil unless host && value["host"] == host
+
+      value["session_id"]
+    end
+
+    # Set on the app's own host, with no Domain, so the browser sends it to
+    # that host alone. Signed, so it can't be forged or made to name another
+    # host; and as long-lived as the session, which still has the last word.
+    def write_app_cookie(session, host)
+      options = {
+        value: {"session_id" => session.id, "host" => forward_auth_host(host)},
+        httponly: true, same_site: :lax, secure: secure_cookies?, path: "/"
+      }
+      options[:expires] = session.expires_at if session.remember_me
+      cookies.signed[forward_auth_app_cookie_name] = options
+    end
+
+    # A cookie whose session has ended is no use, and is deleted so the
+    # browser stops presenting it. A __Host- cookie can only be deleted by a
+    # header that would have been allowed to set it.
+    def delete_app_cookie
+      return unless cookies[forward_auth_app_cookie_name]
+      cookies.delete(forward_auth_app_cookie_name, path: "/", secure: secure_cookies?)
+    end
+
+    # A plain host name or bracketed IP literal, with an optional port.
+    PLAIN_HOST = /\A(?:[a-z0-9.-]+|\[[0-9a-f:.]+\])(?::\d+)?\z/
+
+    # Where the browser was going, without the token. nil if the proxy didn't
+    # say, or said something that isn't a path on a plain host name, in which
+    # case the browser keeps the token in its address bar and the cookie may
+    # not reach it.
+    def url_without_forward_auth_token
+      host = forwarded_host_header.to_s.downcase
+      uri = forwarded_uri
+      return nil unless host.match?(PLAIN_HOST)
+      # Starting with "/" keeps it a path on that host: anything else could
+      # turn the host into userinfo ("@evil.example").
+      return nil unless uri.start_with?("/") && uri.match?(/\A[[:graph:]]+\z/)
+
+      path, query = uri.split("?", 2)
+      pairs = query.to_s.split("&").reject { |pair| pair.empty? || pair.split("=", 2).first == "fa_token" }
+      "#{forwarded_scheme}://#{host}#{path}#{"?#{pairs.join("&")}" if pairs.any?}"
     end
 
     def render_unauthorized(reason = nil)

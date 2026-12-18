@@ -8,10 +8,58 @@ module SessionTestHelper
     end
   end
 
-  # What an app behind the proxy receives after its user signs in: the
-  # forward-auth cookie, and not the session cookie, which stays on the auth host.
-  def sign_in_to_forward_auth_as(user)
-    sign_in_as(user, cookie: Authentication::FORWARD_AUTH_COOKIE)
+  # What an app behind the proxy receives once its user has signed in and
+  # been sent back to it: that host's own cookie, naming the session and the
+  # host, and not the session cookie, which stays on the auth host.
+  def sign_in_to_forward_auth_as(user, host: "test.example.com", remember_me: false)
+    Current.session = user.sessions.create!(remember_me: remember_me)
+    give_forward_auth_cookie(Current.session, host)
+    Current.session
+  end
+
+  # Replaces the jar's app cookie with one for `host`. The jar keeps one
+  # cookie per name, where a browser keeps one per host, so a test that moves
+  # between apps gives itself each app's cookie as it goes.
+  def give_forward_auth_cookie(session, host)
+    name = Authentication::FORWARD_AUTH_APP_COOKIE
+    bound = host.to_s.downcase.sub(/:\d+\z/, "")
+
+    ActionDispatch::TestRequest.create.cookie_jar.tap do |cookie_jar|
+      cookie_jar.signed[name] = {value: {"session_id" => session.id, "host" => bound}}
+      cookies[name] = cookie_jar[name]
+    end
+  end
+
+  # What a browser does at an app behind the proxy when it has no cookie for
+  # it: /api/verify sends it to sign in; signed in, it is sent straight back
+  # with a one-time token; /api/verify exchanges the token. Needs a session
+  # on the auth host, from signing in through /signin. The exchange is the
+  # last response, for the test to judge: a 403 if the user may not use the
+  # app, otherwise a redirect setting the app's cookie (pass_forward_auth).
+  def bounce_through_signin(host, path: "/")
+    headers = {"X-Forwarded-Host" => host, "X-Forwarded-Uri" => path, "X-Forwarded-Proto" => "https", "Accept" => "text/html"}
+
+    get "/api/verify", headers: headers
+    assert_response :redirect
+    signin = URI.parse(response.location)
+    assert_equal "/signin", signin.path, "a browser without #{host}'s cookie should be sent to sign in"
+
+    get "/signin", params: Rack::Utils.parse_query(signin.query)
+    assert_response :redirect
+    back = URI.parse(response.location)
+    assert_equal host.downcase.sub(/:\d+\z/, ""), back.host, "a signed-in browser should be sent back to #{host}"
+    assert_match(/(\A|&)fa_token=/, back.query.to_s, "the browser should be sent back with a one-time token")
+
+    get "/api/verify", headers: headers.merge("X-Forwarded-Uri" => back.request_uri)
+  end
+
+  # bounce_through_signin, for an app the user may use. Leaves the jar
+  # holding that app's cookie, and returns where the browser was sent on to.
+  def pass_forward_auth(host, path: "/")
+    bounce_through_signin(host, path: path)
+    assert_response :redirect, "the one-time token should be exchanged for #{host}'s cookie"
+    assert response_cookie_set(Authentication::FORWARD_AUTH_APP_COOKIE), "exchanging the token should set #{host}'s cookie"
+    response.location
   end
 
   # sign_in_as sets only the session cookie. Adding an API key, passkey or
@@ -61,6 +109,24 @@ module SessionTestHelper
     end
     app.allowed_groups << everyone unless app.allowed_groups.include?(everyone)
     app
+  end
+end
+
+# One-time forward-auth tokens live in Rails.cache, a null store in tests.
+# A test that signs in and is sent back to an app (pass_forward_auth) needs
+# them kept, so it includes this for a memory store of its own.
+module ForwardAuthTokenCache
+  extend ActiveSupport::Concern
+
+  included do
+    setup do
+      @cache_before_forward_auth_tokens = Rails.cache
+      Rails.cache = ActiveSupport::Cache::MemoryStore.new
+    end
+
+    teardown do
+      Rails.cache = @cache_before_forward_auth_tokens
+    end
   end
 end
 

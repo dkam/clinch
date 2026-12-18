@@ -2,6 +2,8 @@ require "test_helper"
 
 # Advanced integration tests for Forward Auth API
 class ForwardAuthAdvancedTest < ActionDispatch::IntegrationTest
+  include ForwardAuthTokenCache
+
   setup do
     @user = users(:one)
     @admin_user = users(:two)
@@ -37,7 +39,13 @@ class ForwardAuthAdvancedTest < ActionDispatch::IntegrationTest
     assert_equal "app.example.com", redirect_uri.host
     assert_equal "/dashboard", redirect_uri.path
 
-    # Step 4: Authenticated request to protected resource
+    # Step 4: The one-time token is exchanged for the app's cookie, and the
+    # browser sent on to the dashboard without it
+    get "/api/verify", headers: {"X-Forwarded-Host" => "app.example.com", "X-Forwarded-Uri" => redirect_uri.request_uri}
+    assert_response 302
+    assert_equal "https://app.example.com/dashboard", response.location
+
+    # Step 5: Authenticated request to protected resource
     get "/api/verify", headers: {"X-Forwarded-Host" => "app.example.com"}
 
     assert_response 200
@@ -67,18 +75,21 @@ class ForwardAuthAdvancedTest < ActionDispatch::IntegrationTest
     assert_response 303
     assert_redirected_to "/"
 
-    # Test access to different applications
+    # Test access to different applications, each with a cookie of its own
     # App with default headers
+    pass_forward_auth("app.example.com")
     get "/api/verify", headers: {"X-Forwarded-Host" => "app.example.com"}
     assert_response 200
     assert response.headers.key?("x-remote-user")
 
     # Grafana with custom headers
+    pass_forward_auth("grafana.example.com")
     get "/api/verify", headers: {"X-Forwarded-Host" => "grafana.example.com"}
     assert_response 200
     assert response.headers.key?("x-webauth-user")
 
     # Metube with no headers
+    pass_forward_auth("metube.example.com")
     get "/api/verify", headers: {"X-Forwarded-Host" => "metube.example.com"}
     assert_response 200
     auth_headers = response.headers.select { |k, v| k.match?(/^x-remote-|^x-webauth-|^x-admin-/i) }
@@ -104,6 +115,7 @@ class ForwardAuthAdvancedTest < ActionDispatch::IntegrationTest
     assert_response 303
 
     # Should have access (in allowed group)
+    pass_forward_auth("admin.example.com")
     get "/api/verify", headers: {"X-Forwarded-Host" => "admin.example.com"}
     assert_response 200
     assert_includes response.headers["x-remote-groups"], @group.name
@@ -139,7 +151,7 @@ class ForwardAuthAdvancedTest < ActionDispatch::IntegrationTest
     post "/signin", params: {email_address: @user.email_address, password: "password"}
     assert_response 303
 
-    get "/api/verify", headers: {"X-Forwarded-Host" => "nogroups.example.com"}
+    bounce_through_signin("nogroups.example.com")
     assert_response 403
   end
 
@@ -157,6 +169,7 @@ class ForwardAuthAdvancedTest < ActionDispatch::IntegrationTest
     session_id = Session.last.id
 
     # Should work initially
+    pass_forward_auth("test.example.com")
     get "/api/verify", headers: {"X-Forwarded-Host" => "test.example.com"}
     assert_response 200
 
@@ -183,11 +196,14 @@ class ForwardAuthAdvancedTest < ActionDispatch::IntegrationTest
 
     # Sign in
     post "/signin", params: {email_address: @user.email_address, password: "password"}
+    session = Session.last
 
     # Make multiple sequential requests (threads don't work in integration tests)
     results = []
 
     10.times do |i|
+      # Each host's own cookie, as the browser would have it by now
+      give_forward_auth_cookie(session, "app#{i}.example.com")
       start_time = Time.current
 
       get "/api/verify", headers: {
@@ -259,6 +275,7 @@ class ForwardAuthAdvancedTest < ActionDispatch::IntegrationTest
 
     # Test access to each application
     apps.each do |app|
+      pass_forward_auth(app[:domain])
       get "/api/verify", headers: {"X-Forwarded-Host" => app[:domain]}
       assert_response 200, "Failed for #{app[:domain]}"
 
@@ -297,6 +314,7 @@ class ForwardAuthAdvancedTest < ActionDispatch::IntegrationTest
 
       # Test each domain
       pattern_config[:domains].each do |domain|
+        pass_forward_auth(domain)
         get "/api/verify", headers: {"X-Forwarded-Host" => domain}
         assert_response 200, "Failed for pattern #{pattern_config[:pattern]} with domain #{domain}"
         assert_equal @user.email_address, response.headers["x-remote-user"]
@@ -314,6 +332,7 @@ class ForwardAuthAdvancedTest < ActionDispatch::IntegrationTest
 
     # Sign in
     post "/signin", params: {email_address: @user.email_address, password: "password"}
+    session = Session.last
 
     # Performance test
     start_time = Time.current
@@ -321,6 +340,8 @@ class ForwardAuthAdvancedTest < ActionDispatch::IntegrationTest
     results = []
 
     request_count.times do |i|
+      # Each host's own cookie, as the browser would have it by now
+      give_forward_auth_cookie(session, "app#{i}.loadtest.example.com")
       request_start = Time.current
 
       get "/api/verify", headers: {
