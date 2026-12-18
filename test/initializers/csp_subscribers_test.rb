@@ -65,6 +65,15 @@ class CspSubscribersTest < ActiveSupport::TestCase
     assert_match(/Directive: script-src/, logged.first)
   end
 
+  test "local logger writes violations as browsers name them at a level csp_logger keeps" do
+    ["script-src-elem", "script-src 'self'", "style-src-attr"].each do |directive|
+      level = CspViolationLocalLogger.determine_log_level(directive)
+      assert_operator level, :>=, CspViolationLocalLogger.csp_logger.level,
+        "#{directive.inspect} would be dropped by csp_logger"
+    end
+    assert_equal Logger::WARN, CspViolationLocalLogger.determine_log_level("script-src-elem")
+  end
+
   test "subscribers registered on Rails.event only receive csp.violation" do
     Rails.event.subscribers.each do |entry|
       next unless [CspViolationSentrySubscriber, CspViolationLocalLogger].include?(entry[:subscriber])

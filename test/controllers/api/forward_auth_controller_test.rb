@@ -708,10 +708,49 @@ module Api
       # Prime cache again
       get "/api/verify", headers: {"X-Forwarded-Host" => "test.example.com"}
 
-      # Remove the group
-      @rule.application_groups.destroy_all
+      # Remove the group the way the application form does
+      @rule.allowed_groups = []
 
       assert_nil cache.read("fa_apps"), "Cache should be busted after removing group from application"
+    end
+
+    # The group form unlinks applications with `group.applications = [...]`,
+    # which used to delete the join rows without callbacks: the cached rule
+    # went on letting the group in until the cache expired.
+    test "unlinking an application from a group revokes access immediately" do
+      group = Group.create!(name: "media")
+      user = User.create!(email_address: "media-only@example.com", password: "password")
+      user.groups << group
+      app = Application.create!(name: "Media", slug: "media", app_type: "forward_auth",
+        domain_pattern: "media.example.com", active: true)
+      app.allowed_groups << group
+
+      sign_in_to_forward_auth_as(user)
+      get "/api/verify", headers: {"X-Forwarded-Host" => "media.example.com"}
+      assert_response 200
+
+      Group.transaction { group.applications = [] }
+
+      get "/api/verify", headers: {"X-Forwarded-Host" => "media.example.com"}
+      assert_response 403
+    end
+
+    test "unlinking a group from an application revokes access immediately" do
+      group = Group.create!(name: "media")
+      user = User.create!(email_address: "media-only@example.com", password: "password")
+      user.groups << group
+      app = Application.create!(name: "Media", slug: "media", app_type: "forward_auth",
+        domain_pattern: "media.example.com", active: true)
+      app.allowed_groups << group
+
+      sign_in_to_forward_auth_as(user)
+      get "/api/verify", headers: {"X-Forwarded-Host" => "media.example.com"}
+      assert_response 200
+
+      app.allowed_groups = []
+
+      get "/api/verify", headers: {"X-Forwarded-Host" => "media.example.com"}
+      assert_response 403
     end
 
     test "should count bearer token failures toward rate limit" do

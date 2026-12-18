@@ -31,6 +31,12 @@ threads threads_count, threads_count
 # Specifies the `port` that Puma will listen on to receive requests; default is 3000.
 port ENV.fetch("PORT", 3000)
 
+# Refuse request bodies over 10 MB with a 413 before Rails reads them. Several
+# endpoints take unauthenticated POSTs, and Rails parses a JSON or form body
+# while logging the request, before any controller can check its size. The
+# largest legitimate body is the application form with two 2 MB icons.
+http_content_length_limit 10 * 1024 * 1024
+
 # Allow puma to be restarted by `bin/rails restart` command.
 plugin :tmp_restart
 
