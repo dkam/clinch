@@ -6,6 +6,10 @@ class Group < ApplicationRecord
   has_many :api_key_groups, dependent: :delete_all
 
   validates :name, presence: true, uniqueness: {case_sensitive: false}
+  # Forward auth sends a user's groups as one comma-separated header, so a
+  # comma in a name would read downstream as two groups, and a control
+  # character (a newline) can't go in a header at all.
+  validates :name, format: {without: /[,[:cntrl:]]/, message: "can't contain commas or control characters"}
   normalizes :name, with: ->(name) { name.strip.downcase }
   validate :no_reserved_claim_names
 
