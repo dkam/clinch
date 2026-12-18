@@ -159,11 +159,9 @@ Works with reverse proxies (Caddy, Traefik, Nginx):
    - **200 OK** → Proxy injects headers (`X-Remote-User`, `X-Remote-Groups`, `X-Remote-Email`) and forwards to app
    - **Any other status** → Proxy returns that response directly to client: a 302 to the login page for a browser, or a 401 with a `WWW-Authenticate: Bearer` challenge for a client that doesn't ask for HTML (a CLI, a script, `fetch()`)
 
-**Note:** ForwardAuth requires applications to run on the same domain as Clinch (e.g., `app.yourdomain.com` with Clinch at `auth.yourdomain.com`) for secure session cookie sharing. Take a look at Authentik if you need multi domain support.
+**A cookie for each app.** Clinch's session cookie stays on its own host. Each app behind ForwardAuth gets a cookie of its own, set by `/api/verify` on the app's host alone and naming that host, so an app that copies its cookie can't use it at another app or on Clinch. When a signed-in user first reaches an app in a session, Clinch sends them through `/signin` and straight back with a one-time token, which `/api/verify` exchanges for the app's cookie. They don't sign in again, and see only redirects. Signing out ends every app's cookie. Apps needn't share a domain with Clinch. See [ADR 0009](docs/decisions/0009-forward-auth-cookie-per-host.md).
 
-**Trust boundary.** Clinch's session cookie stays on its own host. While any ForwardAuth application exists, Clinch also sets a forward-auth cookie on the parent domain (`.yourdomain.com`), because the proxy can only check a cookie the browser sends to the app. The browser sends that cookie to every host under the domain: the apps behind ForwardAuth, and anything else on a sibling subdomain. Any of those hosts can copy it and pass ForwardAuth as that user at the other apps, until that session ends or the user signs out. It doesn't work as a session on Clinch itself, so it can't be used to change the account or reach OIDC applications. Only run software you trust under that domain, and put untrusted or user-generated content on a separate one.
-
-With no ForwardAuth application, as in an OIDC-only setup, there is no forward-auth cookie. When a signed-in user first reaches a ForwardAuth application without one, Clinch issues it and sends them straight back, without asking them to sign in again.
+The proxy must send `X-Forwarded-Host` and `X-Forwarded-Uri`, and pass `/api/verify`'s redirects to the browser with their `Set-Cookie` header. Caddy and Traefik do both by default.
 
 #### API Keys (Bearer Tokens)
 
@@ -329,30 +327,23 @@ Configure different claims for different applications on a per-user basis:
 ### ForwardAuth Flow
 1. User requests protected resource at `https://app.example.com/dashboard`
 2. Reverse proxy sends request to Clinch at `/api/verify`
-3. Clinch checks for a valid forward-auth cookie
+3. Clinch checks for the app's cookie, issued for this host
 4. If valid session and user allowed:
    - Return 200 with `X-Remote-User`, `X-Remote-Groups`, `X-Remote-Email` headers
    - Proxy forwards request to app with injected headers
-5. If no session or not allowed:
-   - Return 401/403
-   - Proxy redirects to Clinch login page
-   - After login, redirect back to original URL. A user already signed in to Clinch is sent back straight away with a new forward-auth cookie
+5. If no cookie for this host:
+   - Return 302 to the Clinch login page (401 to a client that doesn't ask for HTML)
+   - After login, or straight away for a user already signed in to Clinch, redirect back to the original URL with a one-time `fa_token`
+6. `/api/verify` exchanges the token: 302 to the same URL without it, setting the app's cookie
+7. If the user isn't allowed: 403
 
-#### Race Condition Handling
+#### One-Time Tokens
 
-After successful login, you may notice an `fa_token` query parameter appended to redirect URLs (e.g., `https://app.example.com/dashboard?fa_token=...`). This solves a timing issue:
+You may briefly see an `fa_token` query parameter on an app's URL (e.g., `https://app.example.com/dashboard?fa_token=...`). It carries the session from Clinch to the app, which can't read Clinch's own cookie:
 
-**The Problem:**
-1. User signs in → forward-auth cookie is set
-2. Browser gets redirected to protected resource
-3. Browser may not have processed the `Set-Cookie` header yet
-4. Reverse proxy checks `/api/verify` → no cookie yet → auth fails ❌
-
-**The Solution:**
-- A one-time token (`fa_token`) is added to the redirect URL as a query parameter
-- `/api/verify` checks for this token first, before checking cookies
-- Token is cached for 60 seconds and deleted immediately after use
-- This gives the browser's cookie handling time to catch up
+- It is bound to the app's host, cached for 60 seconds, and deleted when it is used
+- `/api/verify` reads it from `X-Forwarded-Uri`, or from its own query when the proxy passes the app's query string on
+- It is exchanged for the app's cookie only if the user may use the app, and the browser is sent on to the URL without it
 
 This is transparent to end users and requires no configuration.
 

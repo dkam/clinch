@@ -22,11 +22,12 @@ class SessionsController < ApplicationController
       return
     end
 
-    # /api/verify sends a browser with no forward-auth cookie here. One that is
-    # signed in on this host gets the cookie and goes straight back (CLN-10),
-    # unless the cookie won't reach the app, which would send it straight here
-    # again.
-    if authenticated? && (return_to = validate_redirect_url(params[:rd])) && forward_auth_cookie_reaches?(URI.parse(return_to).host)
+    # /api/verify sends a browser here when it has no cookie for the app. One
+    # that is signed in on this host goes straight back with a one-time token,
+    # which /api/verify exchanges for the app's own cookie (ADR 0009). Writing
+    # the session cookie again clears what earlier versions left on the
+    # parent domain.
+    if authenticated? && (return_to = validate_redirect_url(params[:rd]))
       write_session_cookies(Current.session)
       redirect_to with_forward_auth_token(return_to, Current.session), allow_other_host: true
       return

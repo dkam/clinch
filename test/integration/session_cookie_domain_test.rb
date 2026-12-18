@@ -1,20 +1,24 @@
 require "test_helper"
 
-# The IdP session cookie stays on the auth host. ForwardAuth needs a cookie the
-# browser sends to every app the proxy checks, so while a ForwardAuth app exists
-# a second, separately signed cookie goes on the parent domain
-# (Domain=.example.com). An app that copies it can pass /api/verify as that user,
-# but can't use it as a session on Clinch itself (CLN-10).
+# The IdP session cookie stays on the auth host (CLN-10). Apps behind
+# ForwardAuth don't receive it, nor any cookie set on the parent domain: each
+# gets a cookie of its own from /api/verify, in exchange for the one-time token
+# that sign-in sends the browser back with (ADR 0009).
 #
-# Earlier versions put the session cookie itself on the parent domain, and a
-# browser only removes a cookie when the deletion names the same domain, so
-# sign-in and sign-out clear that copy too.
+# Earlier versions put the session cookie, and later a forward-auth cookie, on
+# the parent domain. A browser only removes a cookie when the deletion names
+# the same domain, so Clinch deletes them there whenever a browser presents
+# them.
 class SessionCookieDomainTest < ActionDispatch::IntegrationTest
+  include ForwardAuthTokenCache
+
+  LEGACY = "clinch_forward_auth"
+
   setup do
     host! "auth.example.com"
     @user = users(:alice)
     @application = applications(:kavita_app)
-    Application.create!(name: "Proxied", slug: "proxied", app_type: "forward_auth", domain_pattern: "app.example.com", active: true)
+    grant_everyone_access Application.create!(name: "Proxied", slug: "proxied", app_type: "forward_auth", domain_pattern: "app.example.com", active: true)
   end
 
   test "the session cookie stays on the auth host when a ForwardAuth app exists" do
@@ -23,49 +27,32 @@ class SessionCookieDomainTest < ActionDispatch::IntegrationTest
     assert_no_match(/domain=/i, response_cookie_set("session_id"))
   end
 
-  test "signing in sets the forward-auth cookie on the parent domain" do
+  test "signing in sets no cookie on the parent domain" do
     sign_in
 
-    forward_auth = response_cookie_set("clinch_forward_auth")
-    assert forward_auth, "a ForwardAuth app needs a cookie the proxied hosts receive"
-    assert_match(/domain=\.example\.com/i, forward_auth)
-    assert_match(/path=\/(;|\z)/i, forward_auth)
-    assert_match(/httponly/i, forward_auth)
-    assert_match(/samesite=lax/i, forward_auth)
+    assert_nil response_cookie_set(LEGACY)
+    assert_nil response_cookie_set(Authentication::FORWARD_AUTH_APP_COOKIE), "an app's cookie comes from /api/verify, on the app's host"
+    Array(response.headers["Set-Cookie"]).flat_map { |h| h.split("\n") }.reject { |c| cookie_deletion?(c) }.each do |cookie|
+      assert_no_match(/domain=/i, cookie)
+    end
   end
 
-  test "without a ForwardAuth app there is no forward-auth cookie" do
-    Application.forward_auth.destroy_all
+  test "signing in deletes an earlier version's forward-auth cookie" do
+    cookies[LEGACY] = "from-an-earlier-version"
 
     sign_in
 
-    assert_nil response_cookie_set("clinch_forward_auth")
-    assert_no_match(/domain=/i, response_cookie_set("session_id"))
+    assert response_cookie_deletion(LEGACY, domain: ".example.com"), "apps would go on receiving it"
   end
 
-  test "the forward-auth cookie lasts as long as a remembered session" do
-    sign_in(remember_me: "1")
-
-    expires = response_cookie_set("clinch_forward_auth")[/expires=([^;]+)/i, 1]
-    assert expires, "a remembered session's forward-auth cookie should survive the browser closing"
-    assert_in_delta @user.sessions.order(:created_at).last.expires_at, Time.httpdate(expires), 5
-  end
-
-  test "without Remember me the forward-auth cookie ends with the browser session" do
-    sign_in(remember_me: "0")
-
-    forward_auth = response_cookie_set("clinch_forward_auth")
-    assert forward_auth
-    assert_no_match(/expires=/i, forward_auth)
-  end
-
-  test "the forward-auth cookie is not accepted as a session on Clinch" do
+  test "an app's cookie is not accepted as a session on Clinch" do
     sign_in
-    forward_auth = cookies["clinch_forward_auth"]
-    assert forward_auth.present?
+    pass_forward_auth("app.example.com")
+    app_cookie = cookies[Authentication::FORWARD_AUTH_APP_COOKIE]
+    assert app_cookie.present?
 
     cookies.delete("session_id")
-    cookies["session_id"] = forward_auth
+    cookies["session_id"] = app_cookie
     get root_path
 
     assert_redirected_to signin_path
@@ -77,90 +64,94 @@ class SessionCookieDomainTest < ActionDispatch::IntegrationTest
     assert response_cookie_deletion("session_id", domain: ".example.com"), "an earlier version's parent-domain session cookie would linger"
   end
 
-  test "signing out deletes both cookies" do
+  test "signing out deletes the session cookie and an earlier forward-auth cookie" do
     sign_in
+    cookies[LEGACY] = "from-an-earlier-version"
 
     delete signout_path
 
     assert response_cookie_deletion("session_id", domain: nil)
     assert response_cookie_deletion("session_id", domain: ".example.com"), "a deletion without the cookie's domain leaves the browser's copy in place"
-    assert response_cookie_deletion("clinch_forward_auth", domain: ".example.com")
+    assert response_cookie_deletion(LEGACY, domain: ".example.com")
   end
 
-  test "signing out through OIDC logout deletes both cookies" do
+  test "signing out through OIDC logout deletes the session cookie" do
     sign_in
+    cookies[LEGACY] = "from-an-earlier-version"
 
     post confirm_logout_path
 
     assert response_cookie_deletion("session_id", domain: nil), "the session is gone, but the browser would keep sending its cookie"
-    assert response_cookie_deletion("clinch_forward_auth", domain: ".example.com")
+    assert response_cookie_deletion(LEGACY, domain: ".example.com")
   end
 
-  test "prompt=login deletes both cookies" do
+  test "prompt=login deletes the session cookies" do
     sign_in
+    cookies[LEGACY] = "from-an-earlier-version"
 
     authorize(prompt: "login")
 
     assert_redirected_to signin_path
     assert response_cookie_deletion("session_id", domain: ".example.com")
-    assert response_cookie_deletion("clinch_forward_auth", domain: ".example.com")
+    assert response_cookie_deletion(LEGACY, domain: ".example.com")
   end
 
-  test "an expired max_age deletes both cookies" do
+  test "an expired max_age deletes the session cookies" do
     sign_in
+    cookies[LEGACY] = "from-an-earlier-version"
 
     authorize(max_age: "0")
 
     assert_redirected_to signin_path
     assert response_cookie_deletion("session_id", domain: ".example.com")
-    assert response_cookie_deletion("clinch_forward_auth", domain: ".example.com")
+    assert response_cookie_deletion(LEGACY, domain: ".example.com")
   end
 
-  # /api/verify sends a browser with no forward-auth cookie to /signin. One
-  # that is signed in on the auth host gets the cookie and goes straight back,
-  # which also carries sessions from before this cookie existed across.
-  test "a signed-in browser without the forward-auth cookie is sent back with one" do
+  # /api/verify sends a browser with no cookie for the app to /signin. One that
+  # is signed in on the auth host goes straight back with a one-time token.
+  test "a signed-in browser is sent back to the app with a one-time token" do
     sign_in
-    cookies.delete("clinch_forward_auth")
 
-    get signin_path, params: {rd: "https://app.example.com/dashboard"}
+    get signin_path, params: {rd: "https://app.example.com/dashboard?tab=1"}
 
     assert_response :redirect
-    assert_match %r{\Ahttps://app\.example\.com/dashboard\?fa_token=}, response.location
-    assert_match(/domain=\.example\.com/i, response_cookie_set("clinch_forward_auth"))
+    assert_match %r{\Ahttps://app\.example\.com/dashboard\?tab=1&fa_token=[\w-]+\z}, response.location
+    assert_nil response_cookie_set(LEGACY)
   end
 
   test "sending a signed-in browser back moves its session cookie onto the auth host" do
     sign_in
+    cookies[LEGACY] = "from-an-earlier-version"
 
     get signin_path, params: {rd: "https://app.example.com/dashboard"}
 
     assert_no_match(/domain=/i, response_cookie_set("session_id"))
     assert response_cookie_deletion("session_id", domain: ".example.com"), "an earlier version's parent-domain session cookie would linger"
+    assert response_cookie_deletion(LEGACY, domain: ".example.com")
   end
 
-  # Sent back to an app the cookie doesn't reach, the browser would arrive
-  # without it again, and go round between the app and /signin.
-  test "a signed-in browser is not sent back to an app the cookie can't reach" do
-    Application.create!(name: "Elsewhere", slug: "elsewhere", app_type: "forward_auth", domain_pattern: "app.example.net", active: true)
+  # The app's cookie is set on the app's own host, so the app needn't share a
+  # parent domain with Clinch.
+  test "a signed-in browser is sent back to an app on another domain" do
+    grant_everyone_access Application.create!(name: "Elsewhere", slug: "elsewhere", app_type: "forward_auth", domain_pattern: "app.example.net", active: true)
     sign_in
 
     get signin_path, params: {rd: "https://app.example.net/"}
 
-    assert_response :success
+    assert_response :redirect
+    assert_match %r{\Ahttps://app\.example\.net/\?fa_token=}, response.location
   end
 
-  test "reached by IP address, a signed-in browser is sent back only to that host" do
+  test "reached by IP address, a signed-in browser is sent back to any ForwardAuth app" do
     host! "192.168.1.10"
     Application.create!(name: "Same host", slug: "same-host", app_type: "forward_auth", domain_pattern: "192.168.1.10", active: true)
     sign_in
-    assert_no_match(/domain=/i, response_cookie_set("clinch_forward_auth"))
 
     get signin_path, params: {rd: "https://192.168.1.10:8443/"}
-    assert_response :redirect
+    assert_match %r{\Ahttps://192\.168\.1\.10:8443/\?fa_token=}, response.location
 
     get signin_path, params: {rd: "https://app.example.com/"}
-    assert_response :success
+    assert_match %r{\Ahttps://app\.example\.com/\?fa_token=}, response.location
   end
 
   test "a signed-in browser is not sent to a host that isn't a ForwardAuth app" do
@@ -169,7 +160,6 @@ class SessionCookieDomainTest < ActionDispatch::IntegrationTest
     get signin_path, params: {rd: "https://evil.example.net/"}
 
     assert_response :success
-    assert_nil response_cookie_set("clinch_forward_auth")
   end
 
   private

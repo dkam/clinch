@@ -1,6 +1,8 @@
 require "test_helper"
 
 class ForwardAuthIntegrationTest < ActionDispatch::IntegrationTest
+  include ForwardAuthTokenCache
+
   setup do
     @user = users(:one)
     @admin_user = users(:two)
@@ -26,32 +28,43 @@ class ForwardAuthIntegrationTest < ActionDispatch::IntegrationTest
     assert_match %r{/signin}, response.location
     assert_equal "No session cookie", response.headers["x-auth-reason"]
 
-    # Step 2: Sign in
+    # Step 2: Sign in, and be sent back to the app with a one-time token
     post "/signin", params: {email_address: @user.email_address, password: "password"}
     assert_response 303
-    # Signin now redirects back with fa_token parameter
-    assert_match(/\?fa_token=/, response.location)
+    back = URI.parse(response.location)
+    assert_equal "test.example.com", back.host
+    assert_match(/\Afa_token=[\w-]+\z/, back.query)
     assert cookies[:session_id]
 
-    # Step 3: Authenticated request should succeed
+    # Step 3: The proxy passes the token on; it's exchanged for the app's own
+    # cookie, and the browser sent on to the URL without it
+    get "/api/verify", headers: {"X-Forwarded-Host" => "test.example.com", "X-Forwarded-Uri" => back.request_uri}
+    assert_response 302
+    assert_equal "https://test.example.com/", response.location
+    app_cookie = response_cookie_set(Authentication::FORWARD_AUTH_APP_COOKIE)
+    assert app_cookie
+    assert_no_match(/domain=/i, app_cookie, "the app's cookie is for its own host alone")
+
+    # Step 4: With the cookie, the request goes through
     get "/api/verify", headers: {"X-Forwarded-Host" => "test.example.com"}
     assert_response 200
     assert_equal @user.email_address, response.headers["x-remote-user"]
   end
 
   test "session expiration handling" do
-    # Sign in
     post "/signin", params: {email_address: @user.email_address, password: "password"}
+    pass_forward_auth("test.example.com")
 
     # Manually expire the session (get the most recent session for this user)
     session = Session.where(user: @user).order(created_at: :desc).first
     assert session, "No session found for user"
     session.update!(expires_at: 1.hour.ago)
 
-    # Request should fail and redirect to login
+    # Request should fail and redirect to login, deleting the app's cookie
     get "/api/verify", headers: {"X-Forwarded-Host" => "test.example.com"}
     assert_response 302
     assert_equal "Session expired", response.headers["x-auth-reason"]
+    assert response_cookie_deletion(Authentication::FORWARD_AUTH_APP_COOKIE, domain: nil)
   end
 
   # Domain and Rule Integration Tests
@@ -60,20 +73,23 @@ class ForwardAuthIntegrationTest < ActionDispatch::IntegrationTest
     grant_everyone_access Application.create!(name: "Wildcard App", slug: "wildcard-app", app_type: "forward_auth", domain_pattern: "*.example.com", active: true)
     grant_everyone_access Application.create!(name: "Exact App", slug: "exact-app", app_type: "forward_auth", domain_pattern: "api.example.com", active: true)
 
-    # Sign in
+    # Sign in once; each host then gets its own cookie
     post "/signin", params: {email_address: @user.email_address, password: "password"}
 
     # Test wildcard domain
+    pass_forward_auth("app.example.com")
     get "/api/verify", headers: {"X-Forwarded-Host" => "app.example.com"}
     assert_response 200
     assert_equal @user.email_address, response.headers["x-remote-user"]
 
     # Test exact domain
+    pass_forward_auth("api.example.com")
     get "/api/verify", headers: {"X-Forwarded-Host" => "api.example.com"}
     assert_response 200
     assert_equal @user.email_address, response.headers["x-remote-user"]
 
     # Test non-matching domain (should use defaults)
+    pass_forward_auth("other.example.com")
     get "/api/verify", headers: {"X-Forwarded-Host" => "other.example.com"}
     assert_response 200
     assert_equal @user.email_address, response.headers["x-remote-user"]
@@ -87,15 +103,17 @@ class ForwardAuthIntegrationTest < ActionDispatch::IntegrationTest
     # Sign in user without group
     post "/signin", params: {email_address: @user.email_address, password: "password"}
 
-    # Should be denied access
-    get "/api/verify", headers: {"X-Forwarded-Host" => "restricted.example.com"}
+    # Should be denied access, and given no cookie for the app
+    bounce_through_signin("restricted.example.com")
     assert_response 403
     assert_match %r{permission to access this domain}, response.headers["x-auth-reason"]
+    assert_nil response_cookie_set(Authentication::FORWARD_AUTH_APP_COOKIE)
 
     # Add user to group
     @user.groups << @group
 
     # Should now be allowed
+    pass_forward_auth("restricted.example.com")
     get "/api/verify", headers: {"X-Forwarded-Host" => "restricted.example.com"}
     assert_response 200
     assert_equal @user.email_address, response.headers["x-remote-user"]
@@ -126,6 +144,7 @@ class ForwardAuthIntegrationTest < ActionDispatch::IntegrationTest
     post "/signin", params: {email_address: @user.email_address, password: "password"}
 
     # Test default headers
+    pass_forward_auth("default.example.com")
     get "/api/verify", headers: {"X-Forwarded-Host" => "default.example.com"}
     assert_response 200
     # Rails normalizes header keys to lowercase
@@ -136,6 +155,7 @@ class ForwardAuthIntegrationTest < ActionDispatch::IntegrationTest
     assert_equal expected_groups, groups_in_header
 
     # Test custom headers
+    pass_forward_auth("custom.example.com")
     get "/api/verify", headers: {"X-Forwarded-Host" => "custom.example.com"}
     assert_response 200
     # Custom headers are also normalized to lowercase
@@ -144,6 +164,7 @@ class ForwardAuthIntegrationTest < ActionDispatch::IntegrationTest
     assert_equal expected_groups, response.headers["x-webauth-roles"].split(",").sort
 
     # Test no headers
+    pass_forward_auth("noheaders.example.com")
     get "/api/verify", headers: {"X-Forwarded-Host" => "noheaders.example.com"}
     assert_response 200
     # Check that no auth-related headers are present (excluding security headers)
@@ -230,15 +251,20 @@ class ForwardAuthIntegrationTest < ActionDispatch::IntegrationTest
 
     # Test regular user
     post "/signin", params: {email_address: regular_user.email_address, password: "password"}
+    pass_forward_auth("admin.example.com")
     get "/api/verify", headers: {"X-Forwarded-Host" => "admin.example.com"}
     assert_response 200
     assert_equal regular_user.email_address, response.headers["x-admin-user"]
 
-    # Sign out
+    # Sign out: the app's cookie now names a session that has ended
     delete "/session"
+    get "/api/verify", headers: {"X-Forwarded-Host" => "admin.example.com"}
+    assert_response 302
+    assert_nil response.headers["x-admin-user"]
 
     # Test admin user
     post "/signin", params: {email_address: admin_user.email_address, password: "password"}
+    pass_forward_auth("admin.example.com")
     get "/api/verify", headers: {"X-Forwarded-Host" => "admin.example.com"}
     assert_response 200
     assert_equal admin_user.email_address, response.headers["x-admin-user"]
@@ -251,6 +277,7 @@ class ForwardAuthIntegrationTest < ActionDispatch::IntegrationTest
     post "/signin", params: {email_address: @user.email_address, password: "password"}
 
     # Verify User A can access protected resources
+    pass_forward_auth("test.example.com")
     get "/api/verify", headers: {"X-Forwarded-Host" => "test.example.com"}
     assert_response 200
     assert_equal @user.email_address, response.headers["x-remote-user"]
@@ -263,6 +290,7 @@ class ForwardAuthIntegrationTest < ActionDispatch::IntegrationTest
     post "/signin", params: {email_address: @admin_user.email_address, password: "password"}
 
     # Verify User B can access protected resources
+    pass_forward_auth("test.example.com")
     get "/api/verify", headers: {"X-Forwarded-Host" => "test.example.com"}
     assert_response 200
     assert_equal @admin_user.email_address, response.headers["x-remote-user"]

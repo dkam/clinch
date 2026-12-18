@@ -15,3 +15,4 @@ Each file is one decision. Newest decisions get the next number.
 | [0006](0006-no-client-credentials-grant.md) | No `client_credentials` grant; machine access is user-delegated via device flow |
 | [0007](0007-jwt-access-tokens.md) | Per-client access token format; RFC 9068 JWTs as an opt-in for high-throughput APIs |
 | [0008](0008-forward-auth-access-tokens.md) | Forward auth accepts access tokens bound to the host (opt-in per app); non-browsers get a 401 |
+| [0009](0009-forward-auth-cookie-per-host.md) | Each host behind forward auth gets a cookie of its own, set by `/api/verify` and bound to the host; none on the parent domain |

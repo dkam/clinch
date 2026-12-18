@@ -51,7 +51,7 @@ These are policy decisions for self-hosters, not security bugs:
 
 | Item | Default | Notes |
 |------|---------|-------|
-| Session cookie domain | Root domain | Enables SSO across subdomains (CLN-10); there is no setting to turn it off yet. Adding a passkey, API key or authenticator needs a recently confirmed password, so a replayed cookie can't make its access permanent |
+| Forward-auth cookie | One per app host | Set by `/api/verify` on each app's own host and bound to it, so an app can't replay its cookie at another (ADR 0009). The session cookie stays on Clinch's host (CLN-10). Adding a passkey, API key or authenticator needs a recently confirmed password |
 | CSP policy | Nonce-based | No `unsafe-inline` or `unsafe-eval` |
 | Logout redirect validation | Hinted client only | Must match one of the logging-out client's redirect URIs; query params ignored (CLN-06) |
 | Invitation token lifetime | 24 hours | Add `INVITATION_TOKEN_LIFETIME` ENV for high-security deployments |

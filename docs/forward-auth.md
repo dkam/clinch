@@ -20,90 +20,47 @@ login_url = "#{base_url}/signin?#{login_params.to_query}"
 
 Example: `https://clinch.example.com/signin?rd=https://metube.example.com/&rm=GET`
 
-### Tip 2: A Forward-Auth Cookie on the Root Domain ✅
+### Tip 2: A Cookie for Each App, Set on the App's Own Host ✅
 
-Clinch's session cookie (`session_id`) stays on Clinch's own host. While any ForwardAuth application exists, sign-in also sets a second cookie, `clinch_forward_auth`, on the root domain, and `/api/verify` reads only that one:
+Clinch's session cookie (`session_id`) stays on Clinch's own host. Each app behind ForwardAuth gets a cookie of its own, `clinch_app_session` (`__Host-clinch_app_session` over HTTPS), which `/api/verify` sets on the app's host with no `Domain`. The browser sends it to that host alone. Nothing is set on the parent domain ([ADR 0009](decisions/0009-forward-auth-cookie-per-host.md)).
 
 ```ruby
-def extract_root_domain(host)
-  # clinch.example.com -> .example.com
-  # app.example.co.uk -> .example.co.uk
-  # localhost -> nil (no domain restriction)
-end
-
-cookies.signed[:clinch_forward_auth] = {
-  value: session.id,
+cookies.signed["__Host-clinch_app_session"] = {
+  value: {"session_id" => session.id, "host" => "metube.example.com"},
   httponly: true,
   same_site: :lax,
-  secure: Rails.env.production?,
-  domain: ".example.com"  # Available to all subdomains
+  secure: true,
+  path: "/"            # no domain: this host only
 }
 ```
 
-The browser sends the forward-auth cookie to:
-- `metube.example.com` (protected app)
-- `sonarr.example.com` (protected app)
+The signed value names the host as well as the session, and `/api/verify` refuses the cookie at any other host. An app that copies its own cookie can't use it at another app, nor as a session on Clinch itself. The cookie lasts as long as the session, and signing out ends every app's cookie at once.
 
-Rails signs a cookie for its name, so an app that copies `clinch_forward_auth` can't use it as a session on Clinch itself. It lasts as long as the session. A browser that is signed in to Clinch but reaches an app without the cookie is sent to `/signin`, given the cookie, and sent straight back.
+Because the cookie is set on the app's host, apps don't have to share a parent domain with Clinch.
 
-### Tip 3: Race Condition Solution with One-Time Tokens ✅
+Earlier versions set a single `clinch_forward_auth` cookie on the parent domain, which every app received and could replay at every other. It is no longer accepted, and Clinch deletes it when a browser brings one to Clinch's host.
 
-**Problem**: After successful authentication, there's a race condition where the browser immediately follows the redirect to the protected application, but the reverse proxy makes a forward auth request before the browser has processed and started sending the new session cookie.
+### Tip 3: One-Time Tokens Carry the Session to Each App ✅
 
-**Solution**: Clinch uses a one-time token system to bridge this timing gap:
+An app can't read Clinch's session cookie, so signing in hands the session over with a one-time token in the URL:
 
-```ruby
-# During authentication (authentication.rb)
-def create_forward_auth_token(session_obj)
-  token = SecureRandom.urlsafe_base64(32)
+1. A browser without the app's cookie reaches `/api/verify`, which sends it to `/signin?rd=<the app URL>`.
+2. A browser already signed in to Clinch goes straight back. Otherwise it signs in first. Either way it returns with a token: `https://metube.example.com/?fa_token=abc123...`. Tokens are issued only for hosts that an active ForwardAuth app covers.
+3. The proxy asks `/api/verify` again. Clinch finds the token, uses it up, and checks the session, the user and the app's groups as usual.
+4. `/api/verify` answers with a `302` to the same URL without the token, setting the app's cookie. The proxy returns that response to the browser, headers and all.
+5. From then on the cookie is enough: `200 OK` with the user's headers.
 
-  # Store token for 30 seconds
-  Rails.cache.write("forward_auth_token:#{token}", session_obj.id, expires_in: 30.seconds)
+A browser signed in to Clinch sees only redirects, once per app per session.
 
-  # Add token to redirect URL
-  if session[:return_to_after_authenticating].present?
-    original_url = session[:return_to_after_authenticating]
-    uri = URI.parse(original_url)
-    query_params = URI.decode_www_form(uri.query || "").to_h
-    query_params['fa_token'] = token
-    uri.query = URI.encode_www_form(query_params)
-    session[:return_to_after_authenticating] = uri.to_s
-  end
-end
-```
+**Where the token is read:** from `X-Forwarded-Uri`, and from the query of the `/api/verify` request itself. Caddy's plain `uri /api/verify` passes the app's query string on to `/api/verify`. Traefik, and Caddy given a query of its own (`uri /api/verify?rd=...`), pass it only in `X-Forwarded-Uri`.
 
-```ruby
-# In forward auth verification (forward_auth_controller.rb)
-def check_forward_auth_token
-  token = params[:fa_token]
-  return nil unless token.present?
+**Security features:**
+- Tokens expire after 60 seconds, and are used up by their first exchange
+- A token is bound to the host it was issued for, and refused at any other (it stays valid for its own host)
+- A user the app turns away gets a `403` and no cookie
+- The browser is sent on only to a path on the host it asked for; if `X-Forwarded-Uri` isn't a path, the request goes through and the token stays in the address bar
 
-  session_id = Rails.cache.read("forward_auth_token:#{token}")
-  return nil unless session_id
-
-  session = Session.find_by(id: session_id)
-  return nil unless session && !session.expired?
-
-  # Delete token immediately (one-time use)
-  Rails.cache.delete("forward_auth_token:#{token}")
-
-  Rails.logger.info "ForwardAuth: Valid one-time token used for session #{session_id}"
-  session_id
-end
-```
-
-**How it works:**
-1. User authenticates → Rails sets the session and forward-auth cookies + generates one-time token
-2. Token gets appended to redirect URL: `https://metube.example.com/?fa_token=abc123...`
-3. Browser follows redirect → Caddy makes forward auth request with token
-4. Forward auth validates token → authenticates user immediately
-5. Token is deleted (one-time use) → subsequent requests use normal cookies
-
-**Security Features:**
-- Tokens expire after 30 seconds
-- One-time use (deleted after validation)
-- Secure random generation
-- Session validation before token acceptance
+**What the proxy must do:** send `X-Forwarded-Host` and `X-Forwarded-Uri`, and return a non-2xx response from `/api/verify` to the browser whole, `Set-Cookie` included. Caddy's `forward_auth` and Traefik's `forwardAuth` do this by default. nginx's `auth_request` treats any status other than 2xx, 401 and 403 as an error, so nginx needs configuration of its own to pass the redirect and its cookie on. That hasn't been tested.
 
 ## Implementation Overview
 
@@ -118,7 +75,7 @@ end
 - Returns `302 Found` directly to login URL, for a browser (a request whose `Accept` includes `text/html`)
 - Returns `401 Unauthorized` with a `WWW-Authenticate: Bearer` challenge to anything else, such as a CLI or `fetch()`, which can't use a sign-in page
 - Includes `rd` (redirect destination) and `rm` (request method) parameters
-- Uses a forward-auth cookie on the root domain for cross-subdomain authentication
+- Uses a cookie for each app, set on the app's own host and bound to it
 
 ## How Clinch Forward Auth Works
 
@@ -126,17 +83,17 @@ end
 
 1. **User visits** `https://metube.example.com/`
 2. **Caddy forwards** to `http://clinch:3000/api/verify?rd=https://clinch.example.com`
-3. **Clinch checks session**:
-   - **If authenticated**: Returns `200 OK` with user headers
-   - **If not authenticated**: Returns `302 Found` to login URL with redirect parameters (or `401` to a client that doesn't ask for HTML)
+3. **Clinch checks the app's cookie**:
+   - **If it has one for this host**: Returns `200 OK` with user headers
+   - **If not**: Returns `302 Found` to login URL with redirect parameters (or `401` to a client that doesn't ask for HTML)
 4. **Browser follows redirect** to Clinch login page
-5. **User logs in** (with TOTP if enabled):
-   - Rails creates session and sets the forward-auth cookie on the root domain
+5. **User logs in** (with TOTP if enabled), or is already signed in:
+   - Rails creates the session, if there isn't one, with its cookie on Clinch's host
    - **Rails generates one-time token** and appends to redirect URL
    - User is redirected to: `https://metube.example.com/?fa_token=abc123...`
 6. **Browser follows redirect** → Caddy makes forward auth request with token
-7. **Clinch validates one-time token** → authenticates user immediately
-8. **Token is deleted** → subsequent requests use the forward-auth cookie
+7. **Clinch exchanges the token** → `302` to `https://metube.example.com/`, setting MEtube's cookie
+8. **Token is deleted** → subsequent requests use MEtube's cookie
 9. **Caddy forwards to MEtube** with proper authentication headers
 
 ### Response Headers
@@ -408,41 +365,30 @@ Clinch provides **defense in depth** security with multiple protection layers:
 
 ### Common Issues
 
-1. **Authentication Loop**: Check that the `clinch_forward_auth` cookie is set on the root domain, and that the app is under that domain
-2. **Session Not Shared**: Verify `extract_root_domain` is working correctly
+1. **Authentication Loop** (app → `/signin` → app, over and over): the browser isn't keeping the app's cookie.
+   - Check that the proxy returns `/api/verify`'s `302` to the browser with its `Set-Cookie` header, and sends `X-Forwarded-Uri`. Caddy's `forward_auth` and Traefik's `forwardAuth` do both by default.
+   - In production the cookie is `Secure` (`__Host-clinch_app_session`), so the app must be served over HTTPS.
+   - Look for "one-time token exchanged" in Clinch's log. "gave no path to send the browser on to" means `X-Forwarded-Uri` is missing.
+2. **Signed in to Clinch, but sent through `/signin` at each app**: expected, once per app per session. A browser already signed in comes straight back without seeing a page.
 3. **Caddy Connection**: Ensure service name/IP resolves from your Caddy container
-4. **Race Condition After Authentication**:
-   - **Problem**: Forward auth fails immediately after login due to cookie timing
-   - **Solution**: One-time tokens automatically bridge this gap
-   - **Debug**: Look for "ForwardAuth: Valid one-time token used" in logs
-5. **Host Validation Errors**:
+4. **Host Validation Errors**:
    - **Problem**: "Blocked host: [host]" errors in logs
    - **Solution**: Check `CLINCH_HOST` and other environment variables
    - **Debug**: Verify your Caddy configuration matches allowed hosts
-6. **DNS Rebinding Protection**:
+5. **DNS Rebinding Protection**:
    - **Problem**: Legitimate requests blocked as "unauthorized host"
    - **Solution**: Ensure your deployment scenario matches environment variables
    - **Debug**: Check Rails logs for host validation messages
 
 ### Debug Logging
 
-Enable debug logging in `forward_auth_controller.rb` to see:
-- Headers received from Caddy
-- Domain extraction results
-- Redirect URLs being generated
-- Token validation during race condition resolution
-
-```ruby
-Rails.logger.info "ForwardAuth Headers: Host=#{host}, X-Forwarded-Host=#{original_host}"
-Rails.logger.info "Setting 302 redirect to: #{login_url}"
-Rails.logger.info "ForwardAuth: Valid one-time token used for session #{session_id}"
-Rails.logger.info "Authentication: Added forward auth token to redirect URL: #{url}"
-```
+Every refusal is logged with its reason, which is also sent to the proxy as `X-Auth-Reason`.
 
 **Key log messages to watch for:**
-- `"Authentication: Added forward auth token to redirect URL"` - Token generation during login
-- `"ForwardAuth: Valid one-time token used for session X"` - Successful race condition resolution
-- `"ForwardAuth: Session cookie present: false"` - Cookie timing issue (should be resolved by token)
+- `"ForwardAuth: Unauthorized - No session cookie"`: no cookie for this host. Expected on a browser's first visit to each app. A cookie issued for a different host also counts as none.
+- `"ForwardAuth: one-time token exchanged for <host>'s cookie for user <email>"`: a browser was handed the app's cookie after signing in.
+- `"ForwardAuth: one-time token used for <host>, but X-Forwarded-Uri gave no path to send the browser on to"`: the proxy didn't send `X-Forwarded-Uri`, so the cookie can't reach the browser.
+- `"ForwardAuth: Unauthorized - Invalid session"` or `"Session expired"`: the cookie's session has ended, so the cookie is deleted.
 
 ## Other References
 

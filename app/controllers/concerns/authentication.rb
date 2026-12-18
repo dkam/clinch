@@ -16,8 +16,16 @@ module Authentication
     end
   end
 
-  # Read by /api/verify in place of the session cookie (CLN-10).
-  FORWARD_AUTH_COOKIE = :clinch_forward_auth
+  # The cookie /api/verify reads, one per host behind ForwardAuth. Each is set
+  # by /api/verify on that host alone, and names its host as well as the
+  # session, so an app that copies its own can't use it at another (ADR 0009).
+  FORWARD_AUTH_APP_COOKIE = "clinch_app_session".freeze
+
+  # Earlier versions put one forward-auth cookie on the parent domain, where
+  # every app received it. It is no longer read, only deleted. Browsers drop
+  # their copies within 30 days, the longest a session lasts, after which
+  # the deletions can go.
+  LEGACY_FORWARD_AUTH_COOKIE = :clinch_forward_auth
 
   private
 
@@ -134,44 +142,54 @@ module Authentication
     delete_session_cookies
   end
 
-  # The session cookie stays on the auth host. ForwardAuth needs a cookie the
-  # browser sends to every app the proxy checks, so while a ForwardAuth app
-  # exists a second one goes on the parent domain. Rails signs a cookie for its
-  # name, so an app that copies that one can't present it as the session cookie.
+  # The session cookie stays on the auth host. Apps behind ForwardAuth don't
+  # receive it: each gets its own cookie from /api/verify instead.
   def write_session_cookies(session)
-    options = {value: session.id, httponly: true, same_site: :lax, secure: Rails.env.production?}
-
     # When "Remember me" is off, issue a browser-session cookie (no Expires)
     # so closing the browser signs the user out — especially important on
     # shared devices. The server Session#expires_at still enforces the
     # 24h / 30d window regardless.
-    #
-    # The jar signs the value in place, so each cookie gets its own copy.
-    (session.remember_me ? cookies.signed.permanent : cookies.signed)[:session_id] = options.dup
+    (session.remember_me ? cookies.signed.permanent : cookies.signed)[:session_id] =
+      {value: session.id, httponly: true, same_site: :lax, secure: secure_cookies?}
     expire_parent_domain_session_cookie
-
-    if Application.forward_auth.exists?
-      forward_auth = options.merge(domain: parent_cookie_domain)
-      forward_auth[:expires] = session.expires_at if session.remember_me
-      cookies.signed[FORWARD_AUTH_COOKIE] = forward_auth
-    end
+    cookies.delete(LEGACY_FORWARD_AUTH_COOKIE, domain: parent_cookie_domain)
   end
 
+  # Ending the session also ends every app's cookie, which names it. Those
+  # cookies are on the apps' hosts, out of reach from here; /api/verify
+  # deletes each one the next time its browser presents it.
   def delete_session_cookies
     cookies.delete(:session_id)
     expire_parent_domain_session_cookie
-    cookies.delete(FORWARD_AUTH_COOKIE, domain: parent_cookie_domain)
+    cookies.delete(LEGACY_FORWARD_AUTH_COOKIE, domain: parent_cookie_domain)
   end
 
-  # Whether the forward-auth cookie, set from this host, reaches `host`.
-  def forward_auth_cookie_reaches?(host)
-    host = host.to_s.downcase
-    root = parent_cookie_domain
-    root ? ".#{host}".end_with?(root) : host == request.host.downcase
+  def secure_cookies?
+    Rails.env.production?
   end
 
-  # Where the forward-auth cookie goes: this host's parent domain, or this host
-  # alone (nil) when it has none, as with an IP address or localhost.
+  # Over HTTPS the app's cookie takes the __Host- prefix, so the browser
+  # refuses a cookie of that name from anywhere but the host itself. Without
+  # it another app under the same domain could set one for every sibling,
+  # with Domain=.example.com, and sign the user in to an app as someone else.
+  def forward_auth_app_cookie_name
+    secure_cookies? ? "__Host-#{FORWARD_AUTH_APP_COOKIE}" : FORWARD_AUTH_APP_COOKIE
+  end
+
+  # A host as a forward-auth cookie or one-time token is bound to it: lower
+  # case, without the port or an IPv6 literal's brackets. Browsers share a
+  # host's cookies across its ports, so binding to a port would only send a
+  # browser round between two apps on one host. `host` is as a Host header or
+  # URI#host has it, so an IPv6 literal comes in brackets.
+  def forward_auth_host(host)
+    host = host.to_s.strip.downcase
+    literal = host[/\A\[([0-9a-f:.]+)\](?::\d+)?\z/, 1]
+    (literal || host.sub(/:\d+\z/, "")).presence
+  end
+
+  # Where earlier versions put the forward-auth cookie: this host's parent
+  # domain, or this host alone (nil) when it has none, as with an IP address
+  # or localhost.
   def parent_cookie_domain
     return @parent_cookie_domain if defined?(@parent_cookie_domain)
     @parent_cookie_domain = extract_root_domain(request.host)
@@ -212,12 +230,9 @@ module Authentication
     session.delete(:totp_setup_completed_by)
   end
 
-  # Extract root domain for the forward-auth cookie.
-  #
-  # PURPOSE: The forward-auth cookie goes on this domain so the browser sends it
-  # to every app behind ForwardAuth (e.g., .example.com reaches both
-  # app.example.com and api.example.com). The session cookie itself stays on
-  # the auth host (CLN-10).
+  # Extract the root domain that earlier versions' cookies were set on, so
+  # that they can be deleted there (a browser only removes a cookie when the
+  # deletion names the same domain).
   #
   # CRITICAL: Returns nil for IP addresses (IPv4 and IPv6) and localhost - this is intentional!
   # When accessing services by IP, there are no subdomains to share cookies with,
@@ -256,8 +271,8 @@ module Authentication
     nil
   end
 
-  # Create a one-time token for forward auth to handle the race condition
-  # where the browser hasn't processed the session cookie yet.
+  # Signing in on the way to an app behind ForwardAuth: send the browser back
+  # with a one-time token, which /api/verify exchanges for the app's cookie.
   def create_forward_auth_token(session_obj)
     return_to = session[:return_to_after_authenticating]
     return if return_to.blank?
@@ -265,21 +280,23 @@ module Authentication
     session[:return_to_after_authenticating] = with_forward_auth_token(return_to, session_obj)
   end
 
-  # `url` with a one-time fa_token added.
+  # `url` with a one-time fa_token added, when it is on a host that an
+  # active ForwardAuth app covers; otherwise `url` unchanged.
   #
-  # The token is bound to the destination host so that anyone who observes
-  # the token (Referer leaks, access logs, JS monitors) cannot redeem it for
-  # a different application within the 60-second TTL.
+  # /api/verify exchanges the token for a cookie that lasts as long as the
+  # session, so it is bound to the destination host and lives 60 seconds:
+  # anyone who sees it (Referer leaks, access logs, JS monitors) can't redeem
+  # it for a different application.
   def with_forward_auth_token(url, session_obj)
     uri = URI.parse(url)
 
     # OAuth flow handles its own session propagation — no fa_token needed.
     return url if uri.path&.start_with?("/oauth/")
 
-    # Path-only URLs are same-origin on Clinch; the cookie race doesn't apply
-    # and we have no destination host to bind against.
-    bound_host = uri.hostname&.downcase
+    # Path-only URLs are on Clinch, which reads its own session cookie.
+    bound_host = forward_auth_host(uri.host)
     return url if bound_host.blank?
+    return url unless Application.forward_auth.active.any? { |app| app.matches_domain?(uri.host) }
 
     token = SecureRandom.urlsafe_base64(32)
     Rails.cache.write(
@@ -288,9 +305,11 @@ module Authentication
       expires_in: 60.seconds
     )
 
-    query_params = URI.decode_www_form(uri.query || "").to_h
-    query_params["fa_token"] = token
-    uri.query = URI.encode_www_form(query_params)
+    # Appended as it is, and the rest of the query left as it was, so that the
+    # URL /api/verify sends the browser on to, without the token, is the one
+    # it set out for.
+    pairs = uri.query.to_s.split("&").reject { |pair| pair.empty? || pair.split("=", 2).first == "fa_token" }
+    uri.query = (pairs << "fa_token=#{token}").join("&")
     uri.to_s
   end
 end
