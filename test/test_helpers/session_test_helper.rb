@@ -41,16 +41,30 @@ module SessionTestHelper
 
     get "/api/verify", headers: headers
     assert_response :redirect
-    signin = URI.parse(response.location)
-    assert_equal "/signin", signin.path, "a browser without #{host}'s cookie should be sent to sign in"
+    assert_equal "/signin", URI.parse(response.location).path, "a browser without #{host}'s cookie should be sent to sign in"
 
-    get "/signin", params: Rack::Utils.parse_query(signin.query)
+    follow_to_signin
     assert_response :redirect
     back = URI.parse(response.location)
     assert_equal host.downcase.sub(/:\d+\z/, ""), back.host, "a signed-in browser should be sent back to #{host}"
     assert_match(/(\A|&)fa_token=/, back.query.to_s, "the browser should be sent back with a one-time token")
 
     get "/api/verify", headers: headers.merge("X-Forwarded-Uri" => back.request_uri)
+  end
+
+  # Opens the sign-in page /api/verify sent the browser to, as the browser
+  # does, so that sign-in keeps the fa_state its token will be tied to.
+  def follow_to_signin(location = response.location)
+    get "/signin", params: Rack::Utils.parse_query(URI.parse(location).query)
+  end
+
+  # The state cookie /api/verify gives a browser as it sends it to sign in,
+  # for a test that mints a token by hand to tie to it. Like the app cookie,
+  # the jar keeps one, where a browser keeps one per host.
+  def give_forward_auth_state
+    SecureRandom.urlsafe_base64(32).tap do |state|
+      cookies[Authentication::FORWARD_AUTH_STATE_COOKIE] = state
+    end
   end
 
   # bounce_through_signin, for an app the user may use. Leaves the jar

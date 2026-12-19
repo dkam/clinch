@@ -634,7 +634,9 @@ module Api
       assert_nil cache.read("fa_fail:127.0.0.1"), "A signed-in user without access has not presented a bad credential"
     end
 
-    test "should count a session that no longer exists as a failure" do
+    # The cookie that named it is signed, so its id wasn't guessed; and each
+    # app keeps its cookie after sign-out until next presented.
+    test "should not count a session that no longer exists as a failure" do
       cache = Rails.application.config.forward_auth_cache
       sign_in_to_forward_auth_as(@user)
       Current.session.destroy!
@@ -643,7 +645,7 @@ module Api
       assert_response 302
       assert_equal "Invalid session", response.headers["x-auth-reason"]
 
-      assert_equal 1, cache.read("fa_fail:127.0.0.1")
+      assert_nil cache.read("fa_fail:127.0.0.1")
     end
 
     test "should not track successful requests as failures" do
@@ -838,7 +840,7 @@ module Api
         @token = "test-fa-token-123"
         Rails.cache.write(
           "forward_auth_token:#{@token}",
-          {session_id: @session.id, host: "app.example.com"},
+          {session_id: @session.id, host: "app.example.com", state: give_forward_auth_state},
           expires_in: 60.seconds
         )
       end
@@ -896,6 +898,26 @@ module Api
         cached = Rails.cache.read("forward_auth_token:#{@token}")
         assert cached.is_a?(Hash), "cache entry must survive mismatched Host"
       end
+
+      test "a browser without the token's state cookie is rejected and cache entry survives" do
+        cookies.delete(Authentication::FORWARD_AUTH_STATE_COOKIE)
+
+        get "/api/verify", params: {fa_token: @token},
+          headers: {"X-Forwarded-Host" => "app.example.com"}
+
+        assert_response 302
+        assert Rails.cache.read("forward_auth_token:#{@token}").is_a?(Hash),
+          "cache entry must survive, for the browser it was issued to"
+      end
+
+      test "a token with no state is rejected even by a browser with a state cookie" do
+        Rails.cache.write("forward_auth_token:#{@token}", {session_id: @session.id, host: "app.example.com"}, expires_in: 60.seconds)
+
+        get "/api/verify", params: {fa_token: @token},
+          headers: {"X-Forwarded-Host" => "app.example.com"}
+
+        assert_response 302
+      end
     end
 
     # fa_token Creation Tests (H-2)
@@ -928,9 +950,11 @@ module Api
 
       test "cross-origin return_to produces an fa_token bound to that host" do
         # First bounce through /api/verify to populate session[:return_to_after_authenticating]
-        # with a full URL, then sign in.
+        # with a full URL, then open the sign-in page it sends the browser to, and sign in.
         get "/api/verify", headers: {"X-Forwarded-Host" => "app.example.com"}
         assert_response 302
+        state = Rack::Utils.parse_query(URI.parse(response.location).query)["fa_state"]
+        follow_to_signin
 
         post "/signin",
           params: {email_address: @user.email_address, password: "password"}
@@ -943,6 +967,7 @@ module Api
         cached = Rails.cache.read("forward_auth_token:#{token}")
         assert cached.is_a?(Hash), "cache entry should be a Hash, not legacy integer"
         assert_equal "app.example.com", cached[:host]
+        assert_equal state, cached[:state], "the token should be tied to the state /api/verify gave the browser"
         assert cached[:session_id].present?
       end
     end

@@ -27,6 +27,7 @@ class ForwardAuthIntegrationTest < ActionDispatch::IntegrationTest
     assert_response 302
     assert_match %r{/signin}, response.location
     assert_equal "No session cookie", response.headers["x-auth-reason"]
+    follow_to_signin
 
     # Step 2: Sign in, and be sent back to the app with a one-time token
     post "/signin", params: {email_address: @user.email_address, password: "password"}

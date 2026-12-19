@@ -27,6 +27,16 @@ module Authentication
   # the deletions can go.
   LEGACY_FORWARD_AUTH_COOKIE = :clinch_forward_auth
 
+  # Set by /api/verify on an app's host as it sends the browser to sign in,
+  # and passed to sign-in as fa_state. The one-time token sign-in sends the
+  # browser back with is tied to it, and /api/verify exchanges the token only
+  # for a browser presenting this cookie. So a token someone fetched for
+  # their own session can't be redeemed in another person's browser, signing
+  # them in to the app as the wrong user.
+  FORWARD_AUTH_STATE_COOKIE = "clinch_app_signin".freeze
+  FORWARD_AUTH_STATE_FORMAT = /\A[A-Za-z0-9_-]{32,64}\z/
+  FORWARD_AUTH_STATE_LIFETIME = 10.minutes
+
   private
 
   def authenticated?
@@ -176,6 +186,16 @@ module Authentication
     secure_cookies? ? "__Host-#{FORWARD_AUTH_APP_COOKIE}" : FORWARD_AUTH_APP_COOKIE
   end
 
+  # The state cookie takes the prefix for the same reason: so that another
+  # app under the domain can't give a browser one whose value it knows.
+  def forward_auth_state_cookie_name
+    secure_cookies? ? "__Host-#{FORWARD_AUTH_STATE_COOKIE}" : FORWARD_AUTH_STATE_COOKIE
+  end
+
+  def forward_auth_state?(value)
+    value.is_a?(String) && value.match?(FORWARD_AUTH_STATE_FORMAT)
+  end
+
   # A host as a forward-auth cookie or one-time token is bound to it: lower
   # case, without the port or an IPv6 literal's brackets. Browsers share a
   # host's cookies across its ports, so binding to a port would only send a
@@ -274,10 +294,21 @@ module Authentication
   # Signing in on the way to an app behind ForwardAuth: send the browser back
   # with a one-time token, which /api/verify exchanges for the app's cookie.
   def create_forward_auth_token(session_obj)
+    state = session.delete(:forward_auth_state)
     return_to = session[:return_to_after_authenticating]
     return if return_to.blank?
 
-    session[:return_to_after_authenticating] = with_forward_auth_token(return_to, session_obj)
+    session[:return_to_after_authenticating] = with_forward_auth_token(return_to, session_obj, state)
+  end
+
+  # The fa_state /api/verify sent the browser to sign in with, kept through
+  # the password, second-factor and passkey steps for the token at the end.
+  def remember_forward_auth_state(state)
+    if forward_auth_state?(state)
+      session[:forward_auth_state] = state
+    else
+      session.delete(:forward_auth_state)
+    end
   end
 
   # `url` with a one-time fa_token added, when it is on a host that an
@@ -286,22 +317,27 @@ module Authentication
   # /api/verify exchanges the token for a cookie that lasts as long as the
   # session, so it is bound to the destination host and lives 60 seconds:
   # anyone who sees it (Referer leaks, access logs, JS monitors) can't redeem
-  # it for a different application.
-  def with_forward_auth_token(url, session_obj)
+  # it for a different application. It is also tied to `state`, the value
+  # /api/verify gave the browser a cookie of on that host before sending it
+  # to sign in. With no state there is no token: the browser goes back
+  # without one, and /api/verify sends it round again with a state.
+  def with_forward_auth_token(url, session_obj, state)
     uri = URI.parse(url)
 
-    # OAuth flow handles its own session propagation — no fa_token needed.
-    return url if uri.path&.start_with?("/oauth/")
-
-    # Path-only URLs are on Clinch, which reads its own session cookie.
+    # Path-only URLs, and Clinch's own pages (/oauth/authorize among them),
+    # read Clinch's session cookie and need no token. Anything else that a
+    # ForwardAuth app covers needs one, whatever its path, including an app
+    # on Clinch's host at another port.
     bound_host = forward_auth_host(uri.host)
     return url if bound_host.blank?
+    return url if bound_host == forward_auth_host(request.host) && uri.port == request.port
     return url unless Application.forward_auth.active.any? { |app| app.matches_domain?(uri.host) }
+    return url unless forward_auth_state?(state)
 
     token = SecureRandom.urlsafe_base64(32)
     Rails.cache.write(
       "forward_auth_token:#{token}",
-      {session_id: session_obj.id, host: bound_host},
+      {session_id: session_obj.id, host: bound_host, state: state},
       expires_in: 60.seconds
     )
 

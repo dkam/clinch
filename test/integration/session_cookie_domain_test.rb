@@ -14,6 +14,10 @@ class SessionCookieDomainTest < ActionDispatch::IntegrationTest
 
   LEGACY = "clinch_forward_auth"
 
+  # What /api/verify passes to sign-in, the value of the cookie it gives the
+  # browser on the app's host; the token is tied to it.
+  STATE = SecureRandom.urlsafe_base64(32)
+
   setup do
     host! "auth.example.com"
     @user = users(:alice)
@@ -112,7 +116,7 @@ class SessionCookieDomainTest < ActionDispatch::IntegrationTest
   test "a signed-in browser is sent back to the app with a one-time token" do
     sign_in
 
-    get signin_path, params: {rd: "https://app.example.com/dashboard?tab=1"}
+    get signin_path, params: {rd: "https://app.example.com/dashboard?tab=1", fa_state: STATE}
 
     assert_response :redirect
     assert_match %r{\Ahttps://app\.example\.com/dashboard\?tab=1&fa_token=[\w-]+\z}, response.location
@@ -136,7 +140,7 @@ class SessionCookieDomainTest < ActionDispatch::IntegrationTest
     grant_everyone_access Application.create!(name: "Elsewhere", slug: "elsewhere", app_type: "forward_auth", domain_pattern: "app.example.net", active: true)
     sign_in
 
-    get signin_path, params: {rd: "https://app.example.net/"}
+    get signin_path, params: {rd: "https://app.example.net/", fa_state: STATE}
 
     assert_response :redirect
     assert_match %r{\Ahttps://app\.example\.net/\?fa_token=}, response.location
@@ -147,10 +151,10 @@ class SessionCookieDomainTest < ActionDispatch::IntegrationTest
     Application.create!(name: "Same host", slug: "same-host", app_type: "forward_auth", domain_pattern: "192.168.1.10", active: true)
     sign_in
 
-    get signin_path, params: {rd: "https://192.168.1.10:8443/"}
+    get signin_path, params: {rd: "https://192.168.1.10:8443/", fa_state: STATE}
     assert_match %r{\Ahttps://192\.168\.1\.10:8443/\?fa_token=}, response.location
 
-    get signin_path, params: {rd: "https://app.example.com/"}
+    get signin_path, params: {rd: "https://app.example.com/", fa_state: STATE}
     assert_match %r{\Ahttps://app\.example\.com/\?fa_token=}, response.location
   end
 

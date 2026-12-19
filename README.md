@@ -342,6 +342,7 @@ Configure different claims for different applications on a per-user basis:
 You may briefly see an `fa_token` query parameter on an app's URL (e.g., `https://app.example.com/dashboard?fa_token=...`). It carries the session from Clinch to the app, which can't read Clinch's own cookie:
 
 - It is bound to the app's host, cached for 60 seconds, and deleted when it is used
+- It is tied to the browser that was sent to sign in, by a short-lived cookie `/api/verify` sets on the app's host, and works in no other
 - `/api/verify` reads it from `X-Forwarded-Uri`, or from its own query when the proxy passes the app's query string on
 - It is exchanged for the app's cookie only if the user may use the app, and the browser is sent on to the URL without it
 

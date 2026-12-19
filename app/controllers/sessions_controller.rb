@@ -29,9 +29,13 @@ class SessionsController < ApplicationController
     # parent domain.
     if authenticated? && (return_to = validate_redirect_url(params[:rd]))
       write_session_cookies(Current.session)
-      redirect_to with_forward_auth_token(return_to, Current.session), allow_other_host: true
+      redirect_to with_forward_auth_token(return_to, Current.session, params[:fa_state]), allow_other_host: true
       return
     end
+
+    # One that isn't signed in keeps the state for the token it will be sent
+    # back with once it is, whichever way it signs in.
+    remember_forward_auth_state(params[:fa_state]) if params[:rd].present?
 
     # Extract login_hint from the return URL for pre-filling the email field (OIDC spec)
     @login_hint = nil
