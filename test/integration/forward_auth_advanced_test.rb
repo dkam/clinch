@@ -30,7 +30,8 @@ class ForwardAuthAdvancedTest < ActionDispatch::IntegrationTest
     # Step 2: Extract return URL from session
     assert_equal "https://app.example.com/dashboard", session[:return_to_after_authenticating]
 
-    # Step 3: Sign in
+    # Step 3: Open the sign-in page, and sign in
+    follow_to_signin(location)
     post "/signin", params: {email_address: @user.email_address, password: "password"}
 
     assert_response 303

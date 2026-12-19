@@ -1,6 +1,7 @@
 # 0009 — Each host behind forward auth gets a cookie of its own
 
-**Status:** Accepted · **Date:** 2026-12-18
+**Status:** Accepted · **Date:** 2026-12-18 · **Amended:** 2026-12-19 (point 7,
+and the scheme and failed-attempt notes in points 2 and 6, after review)
 
 ## Context
 
@@ -26,7 +27,9 @@ Clinch's own parent domain.
    and only to a host that an active forward-auth app covers. `/api/verify`
    exchanges the token once the session, the user, the app and its groups
    have all been checked. It sets `clinch_app_session` with no `Domain` and
-   redirects to the same URL without the token. The proxy returns a non-2xx
+   redirects to the same URL without the token, over https in production
+   whatever `X-Forwarded-Proto` says. Clinch's own pages get no token, but an
+   app's do, whatever their path. The proxy returns a non-2xx
    response to the browser whole, `Set-Cookie` included. This was tested with
    Caddy 2.11 and Traefik 3.8.
 3. **The cookie names its host.** Its signed value is the session id and the
@@ -44,12 +47,24 @@ Clinch's own parent domain.
 6. **The session has the last word.** The cookie expires with a remembered
    session, and otherwise when the browser closes. Signing out, or the session
    ending any other way, ends every app's cookie at once. `/api/verify`
-   deletes a cookie whose session has ended when the browser presents it.
+   deletes a cookie whose session has ended when the browser presents it,
+   without counting it toward the failed-attempt limit: Clinch signed it, so
+   it wasn't guessed.
+7. **The token is tied to the browser that was sent to sign in.** A token
+   that any browser could redeem would let one user's token sign a different
+   browser in to the app as that user. When `/api/verify` sends a browser to
+   sign in, it sets a short-lived cookie on the app's host,
+   `clinch_app_signin` (10 minutes, `__Host-` over HTTPS), and passes the same
+   value to `/signin` as `fa_state`. Sign-in keeps it through every step and
+   ties the token to it, and issues no token without one. The exchange needs
+   the browser to present the matching cookie, and then deletes it.
 
 ## Consequences
 
 - The first visit to each app in a session goes app → `/signin` → app with
   the token → app. A browser already signed in to Clinch sees only redirects.
+  A link straight to `/signin?rd=<app URL>` gets no token, so the browser
+  goes round through `/api/verify` once more to get one.
 - Apps on a different domain from Clinch's now work.
 - Browsers share a host's cookies across its ports, so two apps on one host
   share a cookie. The cookie is bound to the host, not the port.

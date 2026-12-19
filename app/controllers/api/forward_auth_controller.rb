@@ -23,16 +23,18 @@ module Api
         return render_unauthorized("No session cookie")
       end
 
+      # A session that has ended isn't counted as a failed attempt. Its id came
+      # from a cookie Clinch signed, or a token Clinch issued, so it can't have
+      # been guessed; and each app keeps its cookie after sign-out until it is
+      # next presented, often by many requests at once.
       session = Session.includes(user: :groups).find_by(id: session_id)
       unless session
-        count_failed_attempt
         delete_app_cookie
         return render_unauthorized("Invalid session")
       end
 
       if session.expired?
         session.destroy
-        count_failed_attempt
         delete_app_cookie
         return render_unauthorized("Session expired")
       end
@@ -151,11 +153,11 @@ module Api
       head :too_many_requests
     end
 
-    # Only a credential that was presented and didn't check out counts: an
-    # unknown or expired API key, or a session cookie whose session is gone.
-    # Being signed out, or signed in without access to this app, is ordinary
-    # traffic; counting it let one household's browsers lock that address out
-    # of every app.
+    # Only a credential that could have been guessed and didn't check out
+    # counts: an unknown or expired API key or access token. Being signed out,
+    # signed in without access to this app, or carrying a cookie whose session
+    # has ended is ordinary traffic; counting it let one household's browsers
+    # lock that address out of every app.
     #
     # increment sets the expiry only when it creates the counter, so the window
     # is fixed from the first failure rather than extended by each one.
@@ -391,8 +393,10 @@ module Api
     end
 
     # The session a one-time token stands for, using the token up. nil when
-    # there is none, or it was issued for another host: that one is left for
-    # its own host to redeem within its 60 seconds.
+    # there is none, it was issued for another host, or this browser isn't
+    # the one that was sent to sign in for it: it lacks the state cookie the
+    # token is tied to. Those are left for their own browser and host to
+    # redeem within the token's 60 seconds.
     def redeem_forward_auth_token
       token = presented_forward_auth_token
       return nil unless token
@@ -403,11 +407,32 @@ module Api
       request_host = forward_auth_host(forwarded_host_header)
       return nil if request_host.blank? || cached[:host] != request_host
 
+      state = cookies[forward_auth_state_cookie_name]
+      unless forward_auth_state?(state) && forward_auth_state?(cached[:state]) &&
+          ActiveSupport::SecurityUtils.secure_compare(state, cached[:state])
+        Rails.logger.info "ForwardAuth: one-time token for #{request_host} refused - this browser wasn't sent to sign in for it"
+        return nil
+      end
+
       session = Session.find_by(id: cached[:session_id])
       return nil unless session && !session.expired?
 
       Rails.cache.delete("forward_auth_token:#{token}")
+      cookies.delete(forward_auth_state_cookie_name, path: "/", secure: secure_cookies?)
       cached[:session_id]
+    end
+
+    # The state for a browser being sent to sign in from this host: the one
+    # its cookie already holds, so that two tabs sent at once agree, or a new
+    # one. The cookie is set, or its life renewed, either way.
+    def forward_auth_signin_state
+      state = cookies[forward_auth_state_cookie_name]
+      state = SecureRandom.urlsafe_base64(32) unless forward_auth_state?(state)
+      cookies[forward_auth_state_cookie_name] = {
+        value: state, expires: FORWARD_AUTH_STATE_LIFETIME.from_now,
+        httponly: true, same_site: :lax, secure: secure_cookies?, path: "/"
+      }
+      state
     end
 
     # The session named by this host's cookie, if the cookie was issued for
@@ -459,7 +484,15 @@ module Api
 
       path, query = uri.split("?", 2)
       pairs = query.to_s.split("&").reject { |pair| pair.empty? || pair.split("=", 2).first == "fa_token" }
-      "#{forwarded_scheme}://#{host}#{path}#{"?#{pairs.join("&")}" if pairs.any?}"
+      "#{redirect_scheme}://#{host}#{path}#{"?#{pairs.join("&")}" if pairs.any?}"
+    end
+
+    # Over HTTPS (production), always https, as the URL sign-in sent the
+    # browser back to was. X-Forwarded-Proto can say http when TLS ends in
+    # front of the proxy, and over http the browser would withhold the
+    # cookie, which is Secure, and be sent round again for ever.
+    def redirect_scheme
+      secure_cookies? ? "https" : forwarded_scheme
     end
 
     def render_unauthorized(reason = nil)
@@ -484,11 +517,15 @@ module Api
       # (with allow_other_host) after the user authenticates. Fall back to a
       # validated `rd` or, failing that, the IdP's own base URL.
       forwarded_url = "https://#{original_host}#{original_uri}" if original_host.present?
-      original_url = validate_redirect_url(forwarded_url) || redirect_url || base_url
+      app_url = validate_redirect_url(forwarded_url)
+      original_url = app_url || redirect_url || base_url
 
       session[:return_to_after_authenticating] = original_url
 
       login_params = {rd: original_url, rm: request.method}
+      # A browser on its way back to this app will need the state cookie to
+      # exchange the token sign-in gives it.
+      login_params[:fa_state] = forward_auth_signin_state if app_url
       login_url = "#{base_url}/signin?#{login_params.to_query}"
 
       redirect_to login_url, allow_other_host: true, status: :found

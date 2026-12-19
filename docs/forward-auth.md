@@ -44,9 +44,9 @@ Earlier versions set a single `clinch_forward_auth` cookie on the parent domain,
 
 An app can't read Clinch's session cookie, so signing in hands the session over with a one-time token in the URL:
 
-1. A browser without the app's cookie reaches `/api/verify`, which sends it to `/signin?rd=<the app URL>`.
-2. A browser already signed in to Clinch goes straight back. Otherwise it signs in first. Either way it returns with a token: `https://metube.example.com/?fa_token=abc123...`. Tokens are issued only for hosts that an active ForwardAuth app covers.
-3. The proxy asks `/api/verify` again. Clinch finds the token, uses it up, and checks the session, the user and the app's groups as usual.
+1. A browser without the app's cookie reaches `/api/verify`, which gives it a short-lived `clinch_app_signin` cookie on the app's host and sends it to `/signin?rd=<the app URL>&fa_state=<that cookie's value>`.
+2. A browser already signed in to Clinch goes straight back. Otherwise it signs in first. Either way it returns with a token tied to that state: `https://metube.example.com/?fa_token=abc123...`. Tokens are issued only for hosts that an active ForwardAuth app covers, and only with a state.
+3. The proxy asks `/api/verify` again. Clinch finds the token, checks that the browser presents the state cookie it is tied to, uses both up, and checks the session, the user and the app's groups as usual.
 4. `/api/verify` answers with a `302` to the same URL without the token, setting the app's cookie. The proxy returns that response to the browser, headers and all.
 5. From then on the cookie is enough: `200 OK` with the user's headers.
 
@@ -57,8 +57,9 @@ A browser signed in to Clinch sees only redirects, once per app per session.
 **Security features:**
 - Tokens expire after 60 seconds, and are used up by their first exchange
 - A token is bound to the host it was issued for, and refused at any other (it stays valid for its own host)
+- A token is tied to the browser `/api/verify` sent to sign in, and refused in any other: it is exchanged only alongside that browser's `clinch_app_signin` cookie (`__Host-` prefixed over HTTPS)
 - A user the app turns away gets a `403` and no cookie
-- The browser is sent on only to a path on the host it asked for; if `X-Forwarded-Uri` isn't a path, the request goes through and the token stays in the address bar
+- The browser is sent on only to a path on the host it asked for, over `https` in production whatever `X-Forwarded-Proto` says; if `X-Forwarded-Uri` isn't a path, the request goes through and the token stays in the address bar
 
 **What the proxy must do:** send `X-Forwarded-Host` and `X-Forwarded-Uri`, and return a non-2xx response from `/api/verify` to the browser whole, `Set-Cookie` included. Caddy's `forward_auth` and Traefik's `forwardAuth` do this by default. nginx's `auth_request` treats any status other than 2xx, 401 and 403 as an error, so nginx needs configuration of its own to pass the redirect and its cookie on. That hasn't been tested.
 
@@ -85,15 +86,15 @@ A browser signed in to Clinch sees only redirects, once per app per session.
 2. **Caddy forwards** to `http://clinch:3000/api/verify?rd=https://clinch.example.com`
 3. **Clinch checks the app's cookie**:
    - **If it has one for this host**: Returns `200 OK` with user headers
-   - **If not**: Returns `302 Found` to login URL with redirect parameters (or `401` to a client that doesn't ask for HTML)
+   - **If not**: Returns `302 Found` to login URL with redirect parameters and a state, setting a short-lived state cookie on MEtube's host (or `401` to a client that doesn't ask for HTML)
 4. **Browser follows redirect** to Clinch login page
 5. **User logs in** (with TOTP if enabled), or is already signed in:
    - Rails creates the session, if there isn't one, with its cookie on Clinch's host
-   - **Rails generates one-time token** and appends to redirect URL
+   - **Rails generates one-time token**, tied to the state, and appends it to redirect URL
    - User is redirected to: `https://metube.example.com/?fa_token=abc123...`
-6. **Browser follows redirect** → Caddy makes forward auth request with token
+6. **Browser follows redirect** → Caddy makes forward auth request with token and state cookie
 7. **Clinch exchanges the token** → `302` to `https://metube.example.com/`, setting MEtube's cookie
-8. **Token is deleted** → subsequent requests use MEtube's cookie
+8. **Token and state cookie are deleted** → subsequent requests use MEtube's cookie
 9. **Caddy forwards to MEtube** with proper authentication headers
 
 ### Response Headers
