@@ -82,6 +82,26 @@ class ApplicationTest < ActiveSupport::TestCase
     assert app.valid?, app.errors.full_messages.to_sentence
   end
 
+  # The form submits an empty field as "", not nil. An application with no
+  # page of its own to open (a CLI, a file server) has nothing to put here.
+  test "a blank landing_url is no landing URL" do
+    app = applications(:kavita_app)
+
+    ["", "   "].each do |blank|
+      app.landing_url = blank
+      assert app.valid?, "#{blank.inspect}: #{app.errors.full_messages.to_sentence}"
+      assert_nil app.landing_url
+    end
+  end
+
+  test "a landing_url that is not a URL is still refused" do
+    app = applications(:kavita_app)
+    app.landing_url = "not a url"
+
+    assert_not app.valid?
+    assert_includes app.errors[:landing_url], "must be a valid URL"
+  end
+
   test "destroying an application with a pending device code succeeds (regression for FK 500)" do
     app = applications(:kavita_app)
     device_code = app.oidc_device_codes.create!

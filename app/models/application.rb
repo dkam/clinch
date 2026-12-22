@@ -101,6 +101,10 @@ class Application < ApplicationRecord
     normalized = uri&.strip
     normalized.blank? ? nil : normalized
   }
+  normalizes :landing_url, with: ->(url) {
+    normalized = url&.strip
+    normalized.blank? ? nil : normalized
+  }
 
   before_validation :generate_client_credentials, on: :create, if: :oidc?
 
