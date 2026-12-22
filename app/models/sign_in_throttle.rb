@@ -12,6 +12,7 @@ class SignInThrottle
     totp: 5       # per user; the same budget backup codes already have
   }.freeze
   WINDOW = 1.hour
+  MESSAGE = "Too many failed attempts for this account. Try again later.".freeze
 
   def self.blocked?(step, key)
     Rails.cache.read(cache_key(step, key)).to_i >= LIMITS.fetch(step)

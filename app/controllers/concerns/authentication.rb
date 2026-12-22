@@ -16,6 +16,14 @@ module Authentication
     end
   end
 
+  # Names Clinch's own session, on Clinch's own host. It was called session_id,
+  # a name any app under the parent domain might set there for all of its
+  # siblings, Clinch included: a browser then sent both, and Clinch could read
+  # the wrong one, leaving someone who had just signed in signed out, or signed
+  # in as whoever planted it. See session_cookie_name.
+  SESSION_COOKIE = "clinch_session_id".freeze
+  LEGACY_SESSION_COOKIE = :session_id
+
   # The cookie /api/verify reads, one per host behind ForwardAuth. Each is set
   # by /api/verify on that host alone, and names its host as well as the
   # session, so an app that copies its own can't use it at another (ADR 0009).
@@ -37,6 +45,16 @@ module Authentication
   FORWARD_AUTH_STATE_FORMAT = /\A[A-Za-z0-9_-]{32,64}\z/
   FORWARD_AUTH_STATE_LIFETIME = 10.minutes
 
+  # Over HTTPS the cookie takes the __Host- prefix, so the browser refuses one
+  # of that name from any host but this.
+  def self.session_cookie_name
+    secure_cookies? ? "__Host-#{SESSION_COOKIE}" : SESSION_COOKIE
+  end
+
+  def self.secure_cookies?
+    Rails.env.production?
+  end
+
   private
 
   def authenticated?
@@ -52,12 +70,34 @@ module Authentication
   end
 
   def find_session_by_cookie
-    Session.active.for_active_user.find_by(id: cookies.signed[:session_id]) if cookies.signed[:session_id]
+    session_id = cookies.signed[Authentication.session_cookie_name]
+    Session.active.for_active_user.find_by(id: session_id) if session_id
   end
 
+  # Signing in returns to the page that was asked for. Anything but a GET can't
+  # be returned to, and a script's request isn't a page, so those return to the
+  # page they came from. A script is told in JSON: it would follow a redirect
+  # and try to read the sign-in page as its answer.
   def request_authentication
-    session[:return_to_after_authenticating] = request.url
-    redirect_to signin_path
+    return_to = (request.get? && !json_request?) ? request.url : local_referer_path
+    session[:return_to_after_authenticating] = return_to
+
+    if json_request?
+      render json: {error: "Your session has ended. Sign in to continue.", signin_url: signin_path}, status: :unauthorized
+    else
+      redirect_to signin_path
+    end
+  end
+
+  def json_request?
+    request.format&.json? || request.media_type == "application/json"
+  end
+
+  # Set by OidcController while an app wants a fresh sign-in from someone who
+  # may already be signed in, and names the session that won't do. Signing in
+  # starts another; until then this one goes on as it was.
+  def reauthentication_requested?
+    session[:reauthentication].present? && session[:reauthentication]["session_id"] == Current.session&.id
   end
 
   def after_authentication_url
@@ -133,12 +173,20 @@ module Authentication
     uri.origin
   end
 
-  def start_new_session_for(user, acr: "1", remember_me: false)
+  # with says what the user proved who they are with, for the audit log.
+  def start_new_session_for(user, with:, acr: "1", remember_me: false)
+    # The session this one replaces in the browser. Its cookie is about to be
+    # overwritten, but apps' cookies name it too, and would outlive signing out.
+    replaced = find_session_by_cookie
+
     user.update!(last_sign_in_at: Time.current)
     user.sessions.create!(user_agent: request.user_agent, ip_address: request.remote_ip, acr: acr, remember_me: remember_me).tap do |session|
       Current.session = session
       note_authentication
       write_session_cookies(session)
+      replaced&.destroy
+      clear_pending_sign_in
+      audit "signed in", with: with
 
       # Create a one-time token for immediate forward auth after authentication
       # This solves the race condition where browser hasn't processed cookie yet
@@ -146,7 +194,17 @@ module Authentication
     end
   end
 
+  # Any sign-in finishes whatever was half done, however it was started. A
+  # pending second factor left behind marks the password as accepted, which
+  # would let a later touch-only passkey sign-in skip user verification, and
+  # tells someone who has signed in another way that their session expired.
+  def clear_pending_sign_in
+    %i[pending_totp_user_id pending_totp_started_at pending_webauthn_user_id pending_webauthn_started_at pending_remember_me]
+      .each { |key| session.delete(key) }
+  end
+
   def terminate_session
+    audit "signed out" if Current.session
     Current.session&.destroy
     Current.session = nil
     delete_session_cookies
@@ -159,23 +217,35 @@ module Authentication
     # so closing the browser signs the user out — especially important on
     # shared devices. The server Session#expires_at still enforces the
     # 24h / 30d window regardless.
-    (session.remember_me ? cookies.signed.permanent : cookies.signed)[:session_id] =
-      {value: session.id, httponly: true, same_site: :lax, secure: secure_cookies?}
-    expire_parent_domain_session_cookie
-    cookies.delete(LEGACY_FORWARD_AUTH_COOKIE, domain: parent_cookie_domain)
+    (session.remember_me ? cookies.signed.permanent : cookies.signed)[Authentication.session_cookie_name] =
+      {value: session.id, httponly: true, same_site: :lax, secure: secure_cookies?, path: "/"}
+    delete_cookies_of_earlier_versions
   end
 
   # Ending the session also ends every app's cookie, which names it. Those
   # cookies are on the apps' hosts, out of reach from here; /api/verify
   # deletes each one the next time its browser presents it.
   def delete_session_cookies
-    cookies.delete(:session_id)
-    expire_parent_domain_session_cookie
+    # A __Host- cookie can only be deleted by a header that could have set it.
+    cookies.delete(Authentication.session_cookie_name, path: "/", secure: secure_cookies?)
+    delete_cookies_of_earlier_versions
+  end
+
+  # Earlier versions put the forward-auth cookie on the parent domain, and the
+  # session cookie there or on this host under the name session_id. Neither is
+  # read any more. A session_id is only deleted if Clinch signed it, because
+  # another app may use the name for a cookie of its own on the parent domain,
+  # and would be signed out by losing it.
+  def delete_cookies_of_earlier_versions
     cookies.delete(LEGACY_FORWARD_AUTH_COOKIE, domain: parent_cookie_domain)
+    return unless cookies.signed[LEGACY_SESSION_COOKIE]
+
+    cookies.delete(LEGACY_SESSION_COOKIE)
+    expire_parent_domain_session_cookie
   end
 
   def secure_cookies?
-    Rails.env.production?
+    Authentication.secure_cookies?
   end
 
   # Over HTTPS the app's cookie takes the __Host- prefix, so the browser
@@ -222,7 +292,7 @@ module Authentication
   # cookie's; left out, the browser would use the request's directory.
   def expire_parent_domain_session_cookie
     return unless parent_cookie_domain
-    response.delete_cookie("session_id", domain: parent_cookie_domain, path: "/")
+    response.delete_cookie(LEGACY_SESSION_COOKIE.to_s, domain: parent_cookie_domain, path: "/")
   end
 
   # An administrator can require 2FA of someone who hasn't enrolled yet. They

@@ -2,7 +2,7 @@
   <div class="mb-8">
     <h1 class="text-3xl font-bold text-gray-900 dark:text-gray-100">Confirm your password</h1>
     <p class="mt-2 text-sm text-gray-600 dark:text-gray-400">
-      You're about to add a way into your account. Enter your password to continue.
+      It's been a while since you signed in, and what you're about to do needs your password. Enter it to continue.
     </p>
   </div>
 
@@ -21,7 +21,7 @@
           <%= form.submit "Continue",
               class: "inline-flex justify-center rounded-md border border-transparent bg-blue-600 py-2 px-4 text-sm font-medium text-white shadow-sm hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 dark:focus:ring-offset-gray-900" %>
 
-          <%= link_to "Cancel", profile_path,
+          <%= link_to "Cancel", root_path,
               class: "inline-flex justify-center rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 py-2 px-4 text-sm font-medium text-gray-700 dark:text-gray-200 shadow-sm hover:bg-gray-50 dark:hover:bg-gray-600 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 dark:focus:ring-offset-gray-900" %>
         </div>
       <% end %>

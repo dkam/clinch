@@ -11,6 +11,9 @@ class OidcController < ApplicationController
     "urn:ietf:params:oauth:grant-type:device_code"
   ].freeze
 
+  # How long a consent page can sit before it is answered.
+  CONSENT_REQUEST_LIFETIME = 1.hour
+
   # Discovery and JWKS endpoints are public
   # authorize is also unauthenticated to handle prompt=none and prompt=login specially
   allow_unauthenticated_access only: [:discovery, :jwks, :token, :revoke, :introspect, :userinfo, :logout, :confirm_logout, :authorize, :device_authorization]
@@ -294,71 +297,29 @@ class OidcController < ApplicationController
         return
       end
 
-      # Normal flow: store OAuth parameters and redirect to sign in
-      session[:oauth_params] = {
-        client_id: client_id,
-        redirect_uri: redirect_uri,
-        state: state,
-        nonce: nonce,
-        scope: scope,
-        code_challenge: code_challenge,
-        code_challenge_method: code_challenge_method,
-        resource: resource,
-        claims_requests: parsed_claims&.to_json
-      }
-      # Store the current URL (with all OAuth params) for redirect after authentication
-      session[:return_to_after_authenticating] = request.url
-      redirect_to signin_path, alert: "Please sign in to continue"
+      # The coming sign-in is also the fresh one that prompt=login or max_age
+      # asks for
+      request_reauthentication
+      ask_to_sign_in "Please sign in to continue"
       return
     end
 
-    # Handle prompt=login - force re-authentication
-    # Per OIDC Core spec §3.1.2.1: If prompt=login, the Authorization Server MUST prompt
-    # the End-User for reauthentication, even if the End-User is currently authenticated
-    if prompts.include?("login")
-      # End the session and clear its cookies to force re-authentication.
-      # This creates a fresh authentication event with a new auth_time
-      terminate_session
-
-      # Store the current URL (which contains all OAuth params) for redirect after login
-      # Drop "login" from prompt to prevent an infinite re-auth loop, keeping
-      # anything else it asked for (such as consent)
-      session[:return_to_after_authenticating] = url_without_prompt(request.url, "login")
-
-      redirect_to signin_path, alert: "Please sign in to continue"
-      return
-    end
-
-    # Handle max_age - require re-authentication if session is too old
-    # Per OIDC Core spec §3.1.2.1: If max_age is provided and the auth time is older,
-    # the Authorization Server MUST prompt for reauthentication
-    if params[:max_age].present?
-      max_age_seconds = params[:max_age].to_i
-      # Calculate session age
-      session_age_seconds = Time.current.to_i - Current.session.created_at.to_i
-
-      if session_age_seconds >= max_age_seconds
-        # A silent check can't sign anyone in, so it mustn't sign them out
-        if silent
-          redirect_authorize_error(redirect_uri, "login_required", state: state)
-          return
-        end
-
-        # Session is too old - require re-authentication
-        # Store the return URL in Rails session, then destroy the Session record
-
-        # Store return URL before destroying anything
-        # Remove max_age from return URL to prevent infinite re-auth loop
-        return_url = remove_query_param(request.url, "max_age")
-        session[:return_to_after_authenticating] = return_url
-
-        # Destroy the Session record and clear its cookies
-        terminate_session
-
-        redirect_to signin_path, alert: "Please sign in to continue"
+    # OIDC Core §3.1.2.1: prompt=login wants a fresh sign-in even from someone
+    # signed in, and max_age wants one if theirs is older than that.
+    if reauthentication_required?(prompts) && !reauthenticated?
+      # A silent check can't sign anyone in
+      if silent
+        redirect_authorize_error(redirect_uri, "login_required", state: state)
         return
       end
+
+      # The session they have goes on until another replaces it. Ending it here
+      # would let any link with prompt=login in it sign them out of every app.
+      request_reauthentication
+      ask_to_sign_in "Please sign in again to continue"
+      return
     end
+    session.delete(:reauthentication) if reauthenticated?
 
     # Get the authenticated user
     user = Current.session.user
@@ -439,18 +400,24 @@ class OidcController < ApplicationController
       return
     end
 
-    # Store OAuth parameters for consent page
-    session[:oauth_params] = {
-      client_id: client_id,
-      redirect_uri: redirect_uri,
-      state: state,
-      nonce: nonce,
-      scope: scope,
-      code_challenge: code_challenge,
-      code_challenge_method: code_challenge_method,
-      resource: resource,
-      claims_requests: parsed_claims&.to_json
-    }
+    # What the consent page is asking about goes in its form, signed, and not in
+    # the session: another tab's request would replace it there, and approving
+    # one app would then approve the other.
+    @consent_request = consent_request_verifier.generate(
+      {
+        client_id: client_id,
+        redirect_uri: redirect_uri,
+        state: state,
+        nonce: nonce,
+        scope: scope,
+        code_challenge: code_challenge,
+        code_challenge_method: code_challenge_method,
+        resource: resource,
+        claims_requests: parsed_claims,
+        session_id: Current.session.id
+      },
+      expires_in: CONSENT_REQUEST_LIFETIME
+    )
 
     # Render consent page with dynamic CSP for OAuth redirect
     @redirect_uri = redirect_uri
@@ -466,16 +433,15 @@ class OidcController < ApplicationController
 
   # POST /oauth/authorize/consent
   def consent
-    # Get OAuth params from session
-    oauth_params = session[:oauth_params]
-    unless oauth_params
-      redirect_to root_path, alert: "Session expired. Please try again."
+    # The request the page asked about, for the session it asked
+    oauth_params = consent_request_verifier.verified(params[:consent_request])
+    unless oauth_params && oauth_params["session_id"] == Current.session.id
+      redirect_to root_path, alert: "That request has expired. Go back to the app and try again."
       return
     end
 
     # User denied consent
     if params[:deny].present?
-      session.delete(:oauth_params)
       redirect_authorize_error(oauth_params["redirect_uri"], "access_denied", state: oauth_params["state"])
       return
     end
@@ -488,19 +454,20 @@ class OidcController < ApplicationController
     # redirecting to its redirect URI (see set_application)
     unless application&.active?
       Rails.logger.error "OAuth: Application is not active: #{application&.name || client_id}"
-      session.delete(:oauth_params)
       render plain: "Invalid request: Application is not active", status: :bad_request
       return
     end
 
     user = Current.session.user
 
-    requested_scopes = oauth_params["scope"].split(" ") & OidcScopes::SUPPORTED
-    parsed_claims = begin
-      JSON.parse(oauth_params["claims_requests"])
-    rescue
-      {}
+    # Nor may a user who has lost access since
+    unless application.user_allowed?(user)
+      render plain: "You do not have permission to access this application", status: :forbidden
+      return
     end
+
+    requested_scopes = oauth_params["scope"].split(" ") & OidcScopes::SUPPORTED
+    parsed_claims = oauth_params["claims_requests"] || {}
 
     consent = OidcUserConsent.find_or_initialize_by(user: user, application: application)
     consent.scopes_granted = requested_scopes.join(" ")
@@ -523,9 +490,6 @@ class OidcController < ApplicationController
       acr: Current.session.acr,
       expires_at: 10.minutes.from_now
     )
-
-    # Clear OAuth params from session
-    session.delete(:oauth_params)
 
     # Redirect back to client with authorization code (plaintext)
     redirect_uri = uri_with_query(oauth_params["redirect_uri"], code: auth_code.plaintext_code, state: oauth_params["state"])
@@ -920,6 +884,10 @@ class OidcController < ApplicationController
     issuing_auth_code = refresh_token_record.oidc_authorization_code
     issuing_device_code = refresh_token_record.oidc_device_code
 
+    # What the original request asked for, not what the consent says now: a later
+    # request, which any link can make, rewrites that.
+    claims_requests = refresh_token_record.claims_requests || consent.parsed_claims_requests
+
     new_access_token = nil
     new_refresh_token = nil
     lost_rotation_race = false
@@ -943,7 +911,8 @@ class OidcController < ApplicationController
           scope: refresh_token_record.scope,
           oidc_authorization_code: issuing_auth_code,
           oidc_device_code: issuing_device_code,
-          resource: refresh_token_record.resource
+          resource: refresh_token_record.resource,
+          claims_requests: claims_requests
         )
 
         new_refresh_token = OidcRefreshToken.create!(
@@ -956,7 +925,8 @@ class OidcController < ApplicationController
           token_family_id: refresh_token_record.token_family_id,  # Keep same family for rotation tracking
           auth_time: refresh_token_record.auth_time,  # Carry over original auth_time
           acr: refresh_token_record.acr,  # Carry over original acr
-          resource: refresh_token_record.resource  # Carry the bound audience across rotation
+          resource: refresh_token_record.resource,  # Carry the bound audience across rotation
+          claims_requests: claims_requests
         )
       end
     end
@@ -973,7 +943,7 @@ class OidcController < ApplicationController
     # Generate new ID token (JWT with pairwise SID, at_hash, auth_time, acr; no nonce for refresh grants)
     # auth_time and acr come from the original refresh token (carried over from initial auth)
     # scopes determine which claims are included (per OIDC Core spec)
-    # claims_requests parameter filters which claims are included (from original consent)
+    # claims_requests parameter filters which claims are included (from the original request)
     # As in mint_and_render_tokens: hash what the client is actually given.
     access_token_value = new_access_token.wire_value(consent: consent)
 
@@ -985,7 +955,7 @@ class OidcController < ApplicationController
       auth_time: refresh_token_record.auth_time,
       acr: refresh_token_record.acr,
       scopes: refresh_token_record.scope,
-      claims_requests: consent.parsed_claims_requests
+      claims_requests: claims_requests
     )
 
     # RFC6749-5.1: Token endpoint MUST return Cache-Control: no-store
@@ -1040,8 +1010,9 @@ class OidcController < ApplicationController
     # Get the user (with fresh data from database)
     # The token's user must still be active: disabling an account has to cut off
     # its tokens immediately, not at token expiry (up to 24h away).
+    # So does losing access to the application, as it does at the next refresh.
     user = access_token.user
-    unless user&.active?
+    unless user && access_token.application.user_allowed?(user)
       head :unauthorized
       return
     end
@@ -1059,8 +1030,8 @@ class OidcController < ApplicationController
     # Parse scopes from access token (space-separated string)
     requested_scopes = access_token.scope.to_s.split
 
-    # Get claims_requests from consent (if available) for UserInfo context
-    userinfo_claims = consent&.parsed_claims_requests&.dig("userinfo") || {}
+    # The claims this token's own request asked for, in the UserInfo context
+    userinfo_claims = (access_token.claims_requests || consent.parsed_claims_requests)["userinfo"] || {}
 
     # Return user claims (filter by scope per OIDC Core spec)
     # Required claims (always included - cannot be filtered by claims parameter)
@@ -1177,7 +1148,8 @@ class OidcController < ApplicationController
     scopes = access_token.scope.to_s.split
 
     # No consent, no grant: the token is not usable, whatever its own row says.
-    unless OidcUserConsent.exists?(user: user, application: application)
+    # Nor is it once its user has lost access to the application.
+    unless application.user_allowed?(user) && OidcUserConsent.exists?(user: user, application: application)
       render json: {active: false}
       return
     end
@@ -1261,39 +1233,25 @@ class OidcController < ApplicationController
       return
     end
 
-    # Try to find and revoke the token
-    # Check token type hint first for efficiency, otherwise try both
-    revoked = false
+    # RFC 7009 §2.1: the hint says where to look first, but a token that isn't
+    # there has to be looked for among the other kind too: the client is told
+    # 200 either way, and would believe a live token revoked.
+    kinds = {
+      "refresh_token" => -> { OidcRefreshToken.find_by_token(token) },
+      "access_token" => -> { OidcAccessToken.find_by_presented_token(token) }
+    }
+    kind, record = kinds.sort_by { |name, _| (name == token_type_hint) ? 0 : 1 }.lazy
+      .map { |name, find| [name.humanize(capitalize: false), find.call] }.find { |_, found| found }
 
     # RFC 7009 §2.1: "the authorization server ... validates whether the token was
     # issued to the client making the revocation request". Without this any
     # registered client could revoke any other client's tokens — a denial of
     # service against every relying party behind this IdP.
-    owned_by_caller = ->(record) { record.application_id == application.id }
-
-    if token_type_hint == "refresh_token" || token_type_hint.nil?
-      # Try to find as refresh token
-      refresh_token_record = OidcRefreshToken.find_by_token(token)
-
-      if refresh_token_record && owned_by_caller.call(refresh_token_record)
-        refresh_token_record.revoke!
-        Rails.logger.info "OAuth: Refresh token revoked for application #{application.name}"
-        revoked = true
-      elsif refresh_token_record
-        Rails.logger.warn "OAuth: Client #{application.client_id} attempted to revoke a refresh token issued to another client"
-      end
-    end
-
-    if !revoked && (token_type_hint == "access_token" || token_type_hint.nil?)
-      # Try to find as access token
-      access_token_record = OidcAccessToken.find_by_presented_token(token)
-
-      if access_token_record && owned_by_caller.call(access_token_record)
-        access_token_record.revoke!
-        Rails.logger.info "OAuth: Access token revoked for application #{application.name}"
-      elsif access_token_record
-        Rails.logger.warn "OAuth: Client #{application.client_id} attempted to revoke an access token issued to another client"
-      end
+    if record && record.application_id == application.id
+      record.revoke!
+      Rails.logger.info "OAuth: #{kind.capitalize} revoked for application #{application.name}"
+    elsif record
+      Rails.logger.warn "OAuth: Client #{application.client_id} attempted to revoke a token (#{kind}) issued to another client"
     end
 
     # RFC 7009: Always return 200 OK, even if token was not found
@@ -1380,6 +1338,7 @@ class OidcController < ApplicationController
       user: user,
       scope: grant.scope,
       resource: grant.resource,
+      claims_requests: claims_requests,
       **grant_association
     )
 
@@ -1391,6 +1350,7 @@ class OidcController < ApplicationController
       auth_time: grant.auth_time,
       acr: grant.acr,
       resource: grant.resource,
+      claims_requests: claims_requests,
       **grant_association
     )
 
@@ -1514,8 +1474,19 @@ class OidcController < ApplicationController
       }
     end
 
-    # Skip validation if no code challenge was stored (legacy clients without PKCE requirement)
-    return {valid: true} unless pkce_provided
+    # Legacy clients without a PKCE requirement have no code challenge, and no
+    # verifier either. One that sends a verifier sent a challenge too, so it was
+    # taken off the request on the way (RFC 9700 §4.8.2, PKCE downgrade).
+    unless pkce_provided
+      return {valid: true} if code_verifier.blank?
+
+      return {
+        valid: false,
+        error: "invalid_grant",
+        error_description: "code_verifier was sent, but the authorization request had no code_challenge",
+        status: :bad_request
+      }
+    end
 
     # PKCE was provided during authorization but no verifier sent with token request
     unless code_verifier.present?
@@ -1656,7 +1627,8 @@ class OidcController < ApplicationController
 
     # Validate each claim request has proper structure
     valid_keys.each do |key|
-      next unless parsed[key].is_a?(Hash)
+      next if parsed[key].nil?
+      return nil unless parsed[key].is_a?(Hash)
 
       parsed[key].each do |_claim_name, claim_spec|
         # Claim spec can be null (requested), true (essential), or a hash with specific keys
@@ -1725,21 +1697,50 @@ class OidcController < ApplicationController
     consent.parsed_claims_requests == parsed_claims
   end
 
-  # Check if a claim should be included in UserInfo response
-  # Returns true if no claims filtering or claim is explicitly requested
-  # The URL to return to once a prompt value has been satisfied, without that
-  # value, so it isn't asked for again, but keeping any others.
-  def url_without_prompt(url, satisfied)
-    remaining = params[:prompt].to_s.split - [satisfied]
-    url = remove_query_param(url, "prompt")
-    return url if remaining.empty?
-
-    uri = URI.parse(url)
-    query = Rack::Utils.parse_query(uri.query).merge("prompt" => remaining.join(" "))
-    uri.query = Rack::Utils.build_query(query)
-    uri.to_s
+  def consent_request_verifier
+    Rails.application.message_verifier("oidc/consent_request")
   end
 
+  def reauthentication_required?(prompts)
+    return true if prompts.include?("login")
+    return false if params[:max_age].blank?
+
+    Time.current.to_i - Current.session.created_at.to_i >= params[:max_age].to_i
+  end
+
+  # Notes that this request wants a fresh sign-in, and which session, if any,
+  # it isn't content with.
+  def request_reauthentication
+    session[:reauthentication] = {"request" => authorize_request_digest, "session_id" => Current.session&.id}
+  end
+
+  # Whether the sign-in this same request wanted has happened: the browser has
+  # come back with another session than the one it had. It counts once, so the
+  # next request to ask gets another.
+  def reauthenticated?
+    requested = session[:reauthentication]
+    requested.present? && requested["request"] == authorize_request_digest && requested["session_id"] != Current.session.id
+  end
+
+  def authorize_request_digest
+    Digest::SHA256.hexdigest(authorize_request_url)
+  end
+
+  def ask_to_sign_in(message)
+    session[:return_to_after_authenticating] = authorize_request_url
+    redirect_to signin_path, alert: message
+  end
+
+  # Where to pick this request up again after sign-in. Its parameters come in
+  # the body when it was sent as a form (OIDC Core §3.1.2.1 allows either).
+  def authorize_request_url
+    return request.url unless request.post?
+
+    "#{request.base_url}#{request.path}?#{request.query_parameters.merge(request.request_parameters).to_query}"
+  end
+
+  # Check if a claim should be included in UserInfo response
+  # Returns true if no claims filtering or claim is explicitly requested
   def should_include_claim_for_userinfo?(claim_name, userinfo_claims)
     return true if userinfo_claims.empty?
     userinfo_claims.key?(claim_name)

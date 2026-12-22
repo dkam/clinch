@@ -487,6 +487,7 @@ docker compose up -d
 
 ```bash
 # View logs
+# (Who signed in and what administrators changed is easier to read in the admin area, under Activity)
 docker compose logs -f clinch
 
 # View last 100 lines

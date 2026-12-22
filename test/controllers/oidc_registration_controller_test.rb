@@ -150,6 +150,7 @@ class OidcRegistrationControllerTest < ActionDispatch::IntegrationTest
 
   test "admin can toggle the registration window at runtime" do
     sign_in_as(users(:alice)) # alice is in the admin group
+    confirm_password
 
     patch "/admin/dynamic_client_registration", params: {enabled: "true"}
     assert_redirected_to admin_applications_path

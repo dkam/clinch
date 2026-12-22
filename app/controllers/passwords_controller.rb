@@ -1,8 +1,8 @@
 class PasswordsController < ApplicationController
   allow_unauthenticated_access
   before_action :set_user_by_token, only: %i[edit update]
-  rate_limit to: 10, within: 3.minutes, only: :create, with: -> { redirect_to new_password_path, alert: "Try again later." }
-  rate_limit to: 10, within: 10.minutes, only: :update, with: -> { redirect_to new_password_path, alert: "Too many attempts. Try again later." }
+  rate_limit to: 10, within: 3.minutes, only: :create, name: "request", with: -> { redirect_to new_password_path, alert: "Try again later." }
+  rate_limit to: 10, within: 10.minutes, only: :update, name: "update", with: -> { redirect_to new_password_path, alert: "Too many attempts. Try again later." }
 
   def new
   end
@@ -10,6 +10,7 @@ class PasswordsController < ApplicationController
   def create
     if (user = User.find_by(email_address: params[:email_address]))
       PasswordsMailer.reset(user).deliver_later
+      audit "asked for a password reset for", user, actor: nil
     end
 
     redirect_to signin_path, notice: "Password reset instructions sent (if user with that email address exists)."
@@ -21,6 +22,7 @@ class PasswordsController < ApplicationController
   def update
     if @user.update(params.permit(:password, :password_confirmation))
       SecurityMailer.password_changed(@user, **security_event_context).deliver_later
+      audit "reset their password", actor: @user
       @user.sessions.destroy_all
       redirect_to signin_path, notice: "Password has been reset."
     else

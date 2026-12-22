@@ -1,5 +1,5 @@
 module SessionTestHelper
-  def sign_in_as(user, cookie: :session_id)
+  def sign_in_as(user, cookie: Authentication.session_cookie_name)
     Current.session = user.sessions.create!
 
     ActionDispatch::TestRequest.create.cookie_jar.tap do |cookie_jar|
@@ -84,7 +84,7 @@ module SessionTestHelper
 
   def sign_out
     Current.session&.destroy!
-    cookies.delete("session_id")
+    cookies.delete(Authentication.session_cookie_name)
   end
 
   # The last response's Set-Cookie headers for the cookie `name`.
@@ -110,6 +110,12 @@ module SessionTestHelper
 
   def cookie_deletion?(header)
     header.match?(/max-age=0|expires=Thu, 01 Jan 1970/i)
+  end
+
+  # The signed request a consent page puts in its form, which approving or
+  # denying it has to send back.
+  def consent_request
+    css_select("input[name=consent_request]").first["value"]
   end
 
   # Attach the auto-assign "everyone" group to the given app so existing tests

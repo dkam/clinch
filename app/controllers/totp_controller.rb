@@ -46,6 +46,7 @@ class TotpController < ApplicationController
 
       session.delete(:pending_totp_secret)
       TotpMailer.enabled(@user).deliver_later
+      audit "turned on two-factor authentication", actor: @user
 
       # Store plain codes temporarily in session for display after redirect
       session[:temp_backup_codes] = plain_codes
@@ -80,10 +81,10 @@ class TotpController < ApplicationController
 
   # POST /totp/verify_password - Verify password before showing backup codes
   def verify_password
-    if @user.authenticate(params[:password])
+    if password_confirmed?(@user, params[:password])
       redirect_to backup_codes_totp_path
     else
-      redirect_to profile_path, alert: "Incorrect password."
+      redirect_to profile_path, alert: password_refusal(@user, "Incorrect password.")
     end
   end
 
@@ -94,8 +95,8 @@ class TotpController < ApplicationController
 
   # POST /totp/regenerate_backup_codes - Actually regenerate backup codes
   def create_new_backup_codes
-    unless @user.authenticate(params[:password])
-      redirect_to regenerate_backup_codes_totp_path, alert: "Incorrect password."
+    unless password_confirmed?(@user, params[:password])
+      redirect_to regenerate_backup_codes_totp_path, alert: password_refusal(@user, "Incorrect password.")
       return
     end
 
@@ -103,6 +104,7 @@ class TotpController < ApplicationController
     plain_codes = @user.send(:generate_backup_codes)
     @user.save!
     SecurityMailer.backup_codes_regenerated(@user, **security_event_context).deliver_later
+    audit "made new backup codes"
 
     # Store plain codes temporarily in session for display
     session[:temp_backup_codes] = plain_codes
@@ -116,19 +118,16 @@ class TotpController < ApplicationController
     return redirect_to(new_totp_path) unless session[:totp_setup_completed_by] == @user.id
 
     clear_pending_totp_setup
-    if session[:totp_redirect_url].present?
-      session[:return_to_after_authenticating] = session.delete(:totp_redirect_url)
-    end
 
     # Password, then a code from the authenticator they just enrolled.
-    start_new_session_for @user, acr: "2"
+    start_new_session_for @user, with: "a password and a new authenticator", acr: "2"
     redirect_to after_authentication_url, notice: "Two-factor authentication enabled. Signed in successfully.", allow_other_host: true
   end
 
   # DELETE /totp - Disable TOTP (requires password)
   def destroy
-    unless @user.authenticate(params[:password])
-      redirect_to profile_path, alert: "Incorrect password. Could not disable 2FA."
+    unless password_confirmed?(@user, params[:password])
+      redirect_to profile_path, alert: password_refusal(@user, "Incorrect password. Could not disable 2FA.")
       return
     end
 
@@ -140,6 +139,7 @@ class TotpController < ApplicationController
 
     @user.disable_totp!
     SecurityMailer.totp_disabled(@user, **security_event_context).deliver_later
+    audit "turned off two-factor authentication"
     redirect_to profile_path, notice: "Two-factor authentication has been disabled."
   end
 

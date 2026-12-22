@@ -1,41 +1,28 @@
 class ApplicationController < ActionController::Base
   include Authentication
   include RecentAuthentication
+  include Auditing
 
   # Changes to the importmap will invalidate the etag for HTML responses
   stale_when_importmap_changes
 
   # CSRF protection
   protect_from_forgery with: :exception
-
-  helper_method :remove_query_param
+  rescue_from ActionController::InvalidAuthenticityToken, with: :refuse_stale_token
 
   private
 
-  def security_event_context
-    {ip: request.remote_ip, user_agent: request.user_agent, occurred_at: Time.current}
+  # A page's security token goes out of date when the browser drops or replaces
+  # its session: several tabs restored at once each start one, and only the last
+  # is kept. A script gets a current token to try again with. That gives nothing
+  # to another site, which can't read the answer.
+  def refuse_stale_token(error)
+    raise error unless json_request?
+
+    render json: {error: "This page is out of date. Reload it and try again.", csrf_token: form_authenticity_token}, status: :unprocessable_entity
   end
 
-  # Remove a query parameter from a URL using proper URI parsing
-  # More robust than regex - handles URL encoding, edge cases, etc.
-  #
-  # @param url [String] The URL to modify
-  # @param param_name [String] The query parameter name to remove
-  # @return [String] The URL with the parameter removed
-  #
-  # @example
-  #   remove_query_param("https://example.com?foo=bar&baz=qux", "foo")
-  #   # => "https://example.com?baz=qux"
-  def remove_query_param(url, param_name)
-    uri = URI.parse(url)
-    return url unless uri.query
-
-    params = Rack::Utils.parse_query(uri.query)
-    params.delete(param_name)
-
-    uri.query = params.any? ? Rack::Utils.build_query(params) : nil
-    uri.to_s
-  rescue URI::InvalidURIError
-    url
+  def security_event_context
+    {ip: request.remote_ip, user_agent: request.user_agent, occurred_at: Time.current}
   end
 end

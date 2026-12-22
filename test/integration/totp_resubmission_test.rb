@@ -31,6 +31,19 @@ class TotpResubmissionTest < ActionDispatch::IntegrationTest
     assert_equal 1, @user.sessions.count
   end
 
+  test "a code page left behind by signing in another way goes on, not to sign-in" do
+    other = User.create!(email_address: "totp_other@example.com", password: "password123")
+    post signin_path, params: {email_address: @user.email_address, password: "password123"}
+    assert_redirected_to totp_verification_path
+    post signin_path, params: {email_address: other.email_address, password: "password123"}
+
+    travel SessionsController::PENDING_SIGN_IN_TTL + 1.minute do
+      get totp_verification_path
+      assert_redirected_to root_url
+      assert_nil flash[:alert]
+    end
+  end
+
   test "coming back to the code page once signed in goes on, not to sign-in" do
     post signin_path, params: {email_address: @user.email_address, password: "password123"}
     post totp_verification_path, params: {code: ROTP::TOTP.new(@user.totp_secret).now}

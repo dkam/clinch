@@ -1,0 +1,14 @@
+<li class="px-4 py-3 sm:px-6" id="<%= dom_id(event) %>">
+  <p class="text-sm text-gray-900 dark:text-gray-100 break-words">
+    <span class="font-medium"><%= event.actor_email || "Someone" %></span>
+    <%= event.action %>
+    <% if event.subject_label.present? %><span class="font-medium"><%= event.subject_label %></span><% end %>
+  </p>
+  <% audit_details(event).each do |line| %>
+    <p class="text-sm text-gray-600 dark:text-gray-400 break-words"><%= line %></p>
+  <% end %>
+  <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+    <%= tag.time event.created_at.strftime("%b %d, %Y %H:%M"), datetime: event.created_at.iso8601, title: event.user_agent %>
+    <% if event.ip_address.present? %>· from <%= event.ip_address %><% end %>
+  </p>
+</li>

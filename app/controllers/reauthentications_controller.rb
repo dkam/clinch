@@ -1,5 +1,5 @@
-# Confirms the signed-in user's password before something that adds a way into
-# their account. See RecentAuthentication.
+# Confirms the signed-in user's password before something that matters more than
+# usual. See RecentAuthentication.
 class ReauthenticationsController < ApplicationController
   def new
   end
@@ -7,20 +7,13 @@ class ReauthenticationsController < ApplicationController
   def create
     user = Current.session.user
 
-    # The same per-account budget as signing in: both are guesses at one password.
-    if SignInThrottle.blocked?(:password, user.email_address)
-      flash.now[:alert] = SessionsController::THROTTLED_MESSAGE
-      render :new, status: :unprocessable_entity
-      return
-    end
-
-    if user.authenticate(params[:password].to_s)
-      SignInThrottle.clear(:password, user.email_address)
+    if password_confirmed?(user, params[:password])
       note_authentication
-      redirect_to session.delete(:return_to_after_reauthenticating) || root_path
+      refused = session.delete(:change_awaiting_reauthentication)
+      redirect_to session.delete(:return_to_after_reauthenticating) || root_path,
+        alert: ("Password confirmed. Your change wasn't made, so please make it again." if refused)
     else
-      SignInThrottle.record_failure(:password, user.email_address)
-      flash.now[:alert] = "Incorrect password."
+      flash.now[:alert] = password_refusal(user, "Incorrect password.")
       render :new, status: :unprocessable_entity
     end
   end

@@ -24,7 +24,10 @@ RUN apt-get update -qq && \
     rm -rf /var/lib/apt/lists /var/cache/apt/archives
 
 # Set production environment variables and enable jemalloc for reduced memory usage and latency.
+# LOG_REQUESTS is Thruster's: Rails already logs each request, and leaves out what
+# must not be written down, such as the token in a password reset link. Thruster doesn't.
 ENV RAILS_ENV="production" \
+    LOG_REQUESTS="false" \
     BUNDLE_DEPLOYMENT="1" \
     BUNDLE_PATH="/usr/local/bundle" \
     BUNDLE_WITHOUT="development" \

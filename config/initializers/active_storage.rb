@@ -1,14 +1,12 @@
-# Configure ActiveStorage content type resolution
+# Rails serves SVGs as application/octet-stream, because one can carry scripts,
+# and a browser won't show that as an image. The only ones here are application
+# icons, cleaned on upload (SvgScrubber), so those are served as what they are.
+# Everything else keeps Rails' own rules, which matter for HTML most of all.
 Rails.application.config.after_initialize do
-  # Ensure SVG files are served with the correct content type
   ActiveStorage::Blob.class_eval do
     def content_type_for_serving
-      # Override content type for SVG files
-      if filename.extension == "svg" && content_type == "application/octet-stream"
-        "image/svg+xml"
-      else
-        content_type
-      end
+      svg = content_type == "image/svg+xml" || (filename.extension == "svg" && content_type == "application/octet-stream")
+      svg ? "image/svg+xml" : super
     end
   end
 end

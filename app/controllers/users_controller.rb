@@ -16,7 +16,8 @@ class UsersController < ApplicationController
     @user = Setup.create_admin(user_params)
 
     if @user.persisted?
-      start_new_session_for @user
+      audit "set up Clinch", actor: @user
+      start_new_session_for @user, with: "the setup code"
       redirect_to root_path, notice: "Welcome to Clinch! Your account has been created."
     else
       render :new, status: :unprocessable_entity

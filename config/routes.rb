@@ -116,9 +116,15 @@ Rails.application.routes.draw do
     end
     resources :groups
     get "access", to: "access_checks#new"
+    resources :audit_events, only: [:index], path: "activity"
     # Runtime toggle for the RFC 7591 dynamic client registration window.
     resource :dynamic_client_registration, only: [:update], controller: "dynamic_client_registration"
   end
+
+  # Rails mounts an endpoint that lets anyone, signed in or not, upload a file
+  # to Clinch's disk. Nothing here uses it: icons are uploaded with their form.
+  # This comes first, so it wins.
+  post "/rails/active_storage/direct_uploads", to: ->(_env) { [404, {}, []] }
 
   # Render dynamic PWA files from app/views/pwa/* (remember to link manifest in application.html.erb)
   # get "manifest" => "rails/pwa#manifest", as: :pwa_manifest

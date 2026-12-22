@@ -8,14 +8,15 @@ class ProfilesController < ApplicationController
 
     if params[:user][:password].present?
       # Updating password - requires current password
-      unless @user.authenticate(params[:user][:current_password])
-        @user.errors.add(:current_password, "is incorrect")
+      unless password_confirmed?(@user, params[:user][:current_password])
+        refuse_current_password("is incorrect")
         render :show, status: :unprocessable_entity
         return
       end
 
       if @user.update(password_params)
         SecurityMailer.password_changed(@user, **security_event_context).deliver_later
+        audit "changed their password"
         # Changing a password is what a user does after noticing something
         # suspicious, so it must cut off any session they do not control.
         # Password reset by email already does this; keep the two consistent.
@@ -28,8 +29,8 @@ class ProfilesController < ApplicationController
       end
     elsif params[:user][:email_address].present?
       # Updating email - requires current password (security: prevents account takeover)
-      unless @user.authenticate(params[:user][:current_password])
-        @user.errors.add(:current_password, "is required to change email")
+      unless password_confirmed?(@user, params[:user][:current_password])
+        refuse_current_password("is required to change email")
         render :show, status: :unprocessable_entity
         return
       end
@@ -39,6 +40,7 @@ class ProfilesController < ApplicationController
       # EmailConfirmationsController#update.
       if @user.request_email_change(email_params[:email_address])
         EmailConfirmationsMailer.confirm(@user).deliver_later
+        audit "asked to change their email address", to: @user.unconfirmed_email
         redirect_to profile_path, notice: "We sent a confirmation link to #{@user.unconfirmed_email}. Your address changes once you follow it."
       else
         render :show, status: :unprocessable_entity
@@ -49,6 +51,14 @@ class ProfilesController < ApplicationController
   end
 
   private
+
+  def refuse_current_password(reason)
+    if SignInThrottle.blocked?(:password, @user.email_address)
+      @user.errors.add(:base, SignInThrottle::MESSAGE)
+    else
+      @user.errors.add(:current_password, reason)
+    end
+  end
 
   def email_params
     params.require(:user).permit(:email_address)

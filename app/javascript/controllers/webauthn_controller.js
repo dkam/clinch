@@ -1,7 +1,10 @@
 import { Controller } from "@hotwired/stimulus";
 
+// An answer from Clinch other than yes, whose message is meant for the user.
+class ServerError extends Error {}
+
 export default class extends Controller {
-  static targets = ["nickname", "submitButton", "status", "error"];
+  static targets = ["nickname", "submitButton", "authenticateButton", "status", "error"];
   static values = {
     challengeUrl: String,
     createUrl: String,
@@ -14,6 +17,11 @@ export default class extends Controller {
       console.warn("WebAuthn is not supported in this browser");
       return;
     }
+
+    // An address already filled in, by a login_hint say, may never change or
+    // lose focus, so ask about it now.
+    const email = this.element.querySelector('input[type="email"]')?.value;
+    if (this.hasCheckUrlValue && email) this.checkEmail(email);
   }
 
   // Check if browser supports WebAuthn
@@ -25,37 +33,40 @@ export default class extends Controller {
   }
 
   // Check if user has passkeys (for login page)
-  async checkWebAuthnSupport(event) {
-    const email = event.target.value.trim();
+  checkWebAuthnSupport(event) {
+    return this.checkEmail(event.target.value);
+  }
 
-    if (!email || !this.isValidEmail(email)) {
+  async checkEmail(value) {
+    const email = value.trim();
+
+    // Leaving the field and changing it both ask, and asking is rate limited
+    if (!email || !this.isValidEmail(email) || email === this.checkedEmail) {
       return;
     }
+    this.checkedEmail = email;
 
     try {
       const response = await fetch(`${this.checkUrlValue}?email=${encodeURIComponent(email)}`);
+      if (!response.ok) throw new Error(`Passkey check answered ${response.status}`);
       const data = await response.json();
 
-      console.debug("WebAuthn check response:", data);
+      // The address has changed since; its own answer is on the way
+      if (email !== this.checkedEmail) return;
 
-      if (data.has_webauthn) {
-        console.debug("Dispatching webauthn-available event");
-        // Trigger custom event for login form to show passkey option
-        this.dispatch("webauthn-available", {
-          detail: {
-            hasWebauthn: data.has_webauthn,
-            requiresWebauthn: data.requires_webauthn,
-            preferredMethod: data.preferred_method
-          }
-        });
-
-        // Don't auto-trigger navigator.credentials.get() — Safari's WebAuthn
-        // dialog can become undismissable when invoked without a user gesture.
-        // Always let the user click "Continue with Passkey" instead.
-      } else {
-        console.debug("No WebAuthn credentials found for this email");
-      }
+      // Tell the login form to offer the passkey, or to stop offering it.
+      //
+      // Don't auto-trigger navigator.credentials.get() — Safari's WebAuthn
+      // dialog can become undismissable when invoked without a user gesture.
+      // Always let the user click "Continue with Passkey" instead.
+      this.dispatch("webauthn-available", {
+        detail: {
+          hasWebauthn: data.has_webauthn,
+          requiresWebauthn: data.requires_webauthn
+        }
+      });
     } catch (error) {
+      if (email === this.checkedEmail) this.checkedEmail = null;
       console.error("Error checking WebAuthn support:", error);
     }
   }
@@ -80,21 +91,8 @@ export default class extends Controller {
 
     try {
       // Get registration challenge from server
-      const challengeResponse = await fetch(this.challengeUrlValue, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-CSRF-Token": this.getCSRFToken()
-        }
-      });
-
-      if (await this.redirectedToReauthenticate(challengeResponse)) return;
-
-      if (!challengeResponse.ok) {
-        throw new Error("Failed to get registration challenge");
-      }
-
-      const credentialCreationOptions = await challengeResponse.json();
+      const credentialCreationOptions = await this.postJSON(this.challengeUrlValue);
+      if (this.sentElsewhere(credentialCreationOptions)) return;
 
       // Use modern Web Authentication API Level 3 to parse options
       // This automatically handles all base64url encoding/decoding
@@ -113,21 +111,11 @@ export default class extends Controller {
 
       // Send credential to server for verification
       // Use toJSON() to properly serialize the credential
-      const credentialResponse = await fetch(this.createUrlValue, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-CSRF-Token": this.getCSRFToken()
-        },
-        body: JSON.stringify({
-          credential: credential.toJSON(),
-          nickname: nickname
-        })
+      const result = await this.postJSON(this.createUrlValue, {
+        credential: credential.toJSON(),
+        nickname: nickname
       });
-
-      if (await this.redirectedToReauthenticate(credentialResponse)) return;
-
-      const result = await credentialResponse.json();
+      if (this.sentElsewhere(result)) return;
 
       if (result.success) {
         this.showSuccess(result.message);
@@ -172,28 +160,27 @@ export default class extends Controller {
       return;
     }
 
-    this.setLoading(true);
+    // One ceremony at a time. A second click would replace the first one's
+    // challenge, so the passkey's answer to the first would be refused.
+    if (this.authenticating) return;
+    this.setAuthenticating(true);
     this.clearMessages();
 
     try {
-      // Get authentication challenge from server
-      const response = await fetch("/sessions/webauthn/challenge", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-CSRF-Token": this.getCSRFToken()
-        },
-        body: JSON.stringify({
-          email: this.getUserEmail(),
-          remember_me: this.getRememberMe()
-        })
+      // Get authentication challenge from server. The page's own destination
+      // goes with it: another tab may have opened sign-in for another app.
+      const credentialRequestOptions = await this.postJSON("/sessions/webauthn/challenge", {
+        email: this.getUserEmail(),
+        remember_me: this.getRememberMe(),
+        rd: this.getFieldValue("rd"),
+        fa_state: this.getFieldValue("fa_state")
       });
 
-      if (!response.ok) {
-        throw new Error("Failed to get authentication challenge");
+      // Already signed in, in another tab
+      if (credentialRequestOptions.signed_in) {
+        window.location.href = credentialRequestOptions.redirect_to;
+        return;
       }
-
-      const credentialRequestOptions = await response.json();
 
       // Use modern Web Authentication API Level 3 to parse options
       // This automatically handles all base64url encoding/decoding
@@ -212,33 +199,44 @@ export default class extends Controller {
 
       // Send assertion to server for verification
       // Use toJSON() to properly serialize the credential
-      const authResponse = await fetch("/sessions/webauthn/verify", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-CSRF-Token": this.getCSRFToken()
-        },
-        body: JSON.stringify({
-          credential: credential.toJSON(),
-          email: this.getUserEmail()
-        })
+      const result = await this.postJSON("/sessions/webauthn/verify", {
+        credential: credential.toJSON()
       });
 
-      const result = await authResponse.json();
-
-      if (result.success) {
-        // Redirect to dashboard or intended URL
-        window.location.href = result.redirect_to || "/";
-      } else {
-        this.showError(result.error || "Authentication failed");
-      }
-
+      // Redirect to dashboard or intended URL. The button stays off meanwhile:
+      // the browser may take a while to leave, and there is nothing left to do.
+      window.location.href = result.redirect_to || "/";
     } catch (error) {
       console.error("WebAuthn authentication error:", error);
       this.showError(this.getErrorMessage(error));
-    } finally {
-      this.setLoading(false);
+      this.setAuthenticating(false);
     }
+  }
+
+  // Posts to Clinch and returns its JSON answer. Throws a ServerError carrying
+  // Clinch's own words when it refuses, except for an answer that names a page
+  // to go to first (see sentElsewhere).
+  async postJSON(url, body = {}, { retry = true } = {}) {
+    const response = await fetch(url, {
+      method: "POST",
+      headers: {
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+        "X-CSRF-Token": this.getCSRFToken()
+      },
+      body: JSON.stringify(body)
+    });
+    const data = await response.json().catch(() => ({}));
+
+    if (response.ok || data.reauthenticate_url || data.signin_url) return data;
+
+    // This page's token went out of date, and here is a current one
+    if (data.csrf_token && retry) {
+      document.querySelector('meta[name="csrf-token"]')?.setAttribute("content", data.csrf_token);
+      return this.postJSON(url, body, { retry: false });
+    }
+
+    throw new ServerError(data.error || "Clinch couldn't be reached. Please try again.");
   }
 
   // UI helper methods
@@ -246,6 +244,14 @@ export default class extends Controller {
     if (this.hasSubmitButtonTarget) {
       this.submitButtonTarget.disabled = isLoading;
       this.submitButtonTarget.textContent = isLoading ? "Registering..." : "Register Passkey";
+    }
+  }
+
+  setAuthenticating(authenticating) {
+    this.authenticating = authenticating;
+    if (this.hasAuthenticateButtonTarget) {
+      this.authenticateButtonTarget.disabled = authenticating;
+      this.authenticateButtonTarget.setAttribute("aria-busy", authenticating);
     }
   }
 
@@ -276,16 +282,13 @@ export default class extends Controller {
     }
   }
 
-  // Adding a passkey needs a recently confirmed password. The server answers
-  // 403 with somewhere to confirm it, and sends the user back here afterwards.
-  async redirectedToReauthenticate(response) {
-    if (response.status !== 403) return false;
-
-    const body = await response.clone().json().catch(() => ({}));
-    if (!body.reauthenticate_url) return false;
-
-    window.location.href = body.reauthenticate_url;
-    return true;
+  // Adding a passkey needs a session, and a recently confirmed password. The
+  // server answers with where to go for whichever is missing, and sends the
+  // user back here afterwards.
+  sentElsewhere(answer) {
+    const url = answer.reauthenticate_url || answer.signin_url;
+    if (url) window.location.href = url;
+    return Boolean(url);
   }
 
   getCSRFToken() {
@@ -312,9 +315,13 @@ export default class extends Controller {
     return emailInput ? emailInput.value.trim() : "";
   }
 
+  // Undefined, and so not sent, where there is no box to tick
   getRememberMe() {
-    const checkbox = document.querySelector('input[name="remember_me"][type="checkbox"]');
-    return checkbox ? checkbox.checked : false;
+    return document.querySelector('input[name="remember_me"][type="checkbox"]')?.checked;
+  }
+
+  getFieldValue(name) {
+    return document.querySelector(`input[name="${name}"]`)?.value;
   }
 
   isValidEmail(email) {
@@ -322,6 +329,10 @@ export default class extends Controller {
   }
 
   getErrorMessage(error) {
+    if (error instanceof ServerError) {
+      return error.message;
+    }
+
     // Common WebAuthn errors
     if (error.name === "NotAllowedError") {
       return "Authentication was cancelled or timed out. Please try again.";

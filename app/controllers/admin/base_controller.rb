@@ -1,6 +1,10 @@
 module Admin
   class BaseController < ApplicationController
     before_action :require_admin
+    # Everything but looking takes a recently confirmed password, so that a
+    # copied session cookie can't make its holder an administrator for good. The
+    # forms ask too: asked only on saving, they'd lose what had been filled in.
+    require_recent_authentication unless: -> { (request.get? || request.head?) && %w[new edit].exclude?(action_name) }
 
     private
 
@@ -11,18 +15,6 @@ module Admin
       end
     end
 
-    # Admin mutations are the highest-blast-radius actions in the product and
-    # were the only ones leaving no trace at all: ForwardAuth logs every routine
-    # access decision (see Api::ForwardAuthController) while creating an
-    # application, moving someone into a group or rewriting a user's email
-    # logged nothing whatsoever.
-    #
-    # This is deliberately not an audit log — no table, no retention policy, no
-    # query UI. It is the cheap half: one greppable line in the stream you
-    # already collect, saying who did what to which record from where. That is
-    # enough to reconstruct an admin session after the fact, which is the part
-    # that matters when there is only one administrator and accountability
-    # between admins is moot.
     # The set of user ids currently holding administrator access.
     def admin_user_ids
       User.joins(:groups).where(groups: {admin: true}).distinct.pluck(:id).to_set
@@ -64,15 +56,46 @@ module Admin
       end
     end
 
-    def log_admin_action(action, record, **details)
-      actor = Current.session&.user&.email_address || "unknown"
-      label = record.try(:email_address) || record.try(:name)
-      suffix = details.map { |k, v| "#{k}=#{v}" }.join(" ")
+    # Notes an admin change in the audit log (AuditEvent), and as one greppable
+    # line in the application log, saying who did what to which record from where.
+    # details are kept in the audit log; the line only names them.
+    def log_admin_action(action, record, details = {})
+      event = audit(action, record, **details.symbolize_keys)
 
       Rails.logger.info(
-        "Admin: #{actor} #{action} #{record.class.name}##{record.id} " \
-        "(#{label}) from #{request.remote_ip} #{suffix}".squish
+        "Admin: #{event.actor_email} #{action} #{record.class.name}##{record.id} " \
+        "(#{event.subject_label}) from #{event.ip_address} #{"(#{details.keys.join(", ")})" if details.any?}".squish
       )
+    end
+
+    # The same for saving a form, which may not have changed anything.
+    def log_admin_update(action, record, before, also = {})
+      details = saved_details(record).merge(membership_changes(before, memberships(record)), also)
+      log_admin_action(action, record, details) if details.any?
+    end
+
+    # What saving the record changed, each as [from, to]. That a password was
+    # set is worth knowing; its hash, or a client secret's, is not to be copied.
+    def saved_details(record)
+      changes = record.saved_changes.reject { |name, _| name.match?(/digest|secret|backup_codes|\A(id|created_at|updated_at)\z/) }
+      changes["password"] = "changed" if record.saved_changes.key?("password_digest")
+      changes
+    end
+
+    # Who and what a record is tied to, by name.
+    def memberships(record)
+      case record
+      when User then {"groups" => record.groups.reload.map(&:name)}
+      when Group then {"members" => record.users.reload.map(&:email_address), "applications" => record.applications.reload.map(&:name)}
+      when Application then {"groups" => record.allowed_groups.reload.map(&:name)}
+      end
+    end
+
+    def membership_changes(before, after)
+      (before.keys | after.keys).to_h { |name|
+        was, is = before.fetch(name, []), after.fetch(name, [])
+        [name, {"added" => is - was, "removed" => was - is}.compact_blank]
+      }.compact_blank
     end
   end
 end

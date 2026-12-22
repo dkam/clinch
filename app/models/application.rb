@@ -75,7 +75,7 @@ class Application < ApplicationRecord
     with: DOMAIN_PATTERN_FORMAT,
     message: "must be a host name such as app.example.com, with * for any part of a label (*.example.com)"
   }, if: -> { forward_auth? && domain_pattern.present? }
-  validates :landing_url, format: {with: URI::RFC2396_PARSER.make_regexp(%w[http https]), allow_nil: true, message: "must be a valid URL"}
+  validate :landing_url_is_a_web_address, if: -> { landing_url.present? }
   validates :backchannel_logout_uri, format: {
     with: URI::RFC2396_PARSER.make_regexp(%w[http https]),
     allow_nil: true,
@@ -466,6 +466,15 @@ class Application < ApplicationRecord
   # Check if the user selected public client option
   def is_public_client_selected?
     ActiveModel::Type::Boolean.new.cast(is_public_client)
+  end
+
+  # The dashboard links here. Parsed, not matched for an http URL somewhere in
+  # it, which "javascript:...//http://x" also has.
+  def landing_url_is_a_web_address
+    uri = URI.parse(landing_url)
+    errors.add(:landing_url, "must be a valid URL") unless uri.is_a?(URI::HTTP) && uri.host.present?
+  rescue URI::InvalidURIError
+    errors.add(:landing_url, "must be a valid URL")
   end
 
   def backchannel_logout_uri_must_be_https_in_production

@@ -9,3 +9,9 @@ Rails.application.config.filter_parameters += [
   # `code`, and the PKCE `code_verifier`/`code_challenge` — all sensitive in logs.
   :code
 ]
+
+# Tokens in the path of an emailed link: in the line that starts each request,
+# and in the one for a redirect back to such a page.
+require_relative "../../lib/clinch/link_tokens"
+ActionDispatch::Request.prepend(Clinch::LinkTokens::Request)
+Rails.application.config.filter_redirect << Clinch::LinkTokens::PATH

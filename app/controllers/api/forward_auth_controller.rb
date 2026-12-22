@@ -505,7 +505,7 @@ module Api
       end
 
       redirect_url = validate_redirect_url(params[:rd])
-      base_url = determine_base_url(redirect_url)
+      base_url = sign_in_base_url
 
       original_host = request.headers["X-Forwarded-Host"]
       original_uri = request.headers["X-Forwarded-Uri"] || request.headers["X-Forwarded-Path"] || "/"
@@ -558,9 +558,10 @@ module Api
       end
     end
 
-    def determine_base_url(redirect_url)
-      return redirect_url if redirect_url.present?
-
+    # Where the sign-in page is. It is never taken from `rd`, which a link to any
+    # app can carry: that let the link send people to sign in at a page on
+    # another app's host.
+    def sign_in_base_url
       # CLINCH_HOST is the IdP's canonical origin and is mandatory in deployed
       # environments (enforced at boot in config/initializers/clinch_host.rb).
       # We never fall back to the request host: a spoofed X-Forwarded-Host would

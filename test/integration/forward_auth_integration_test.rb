@@ -35,7 +35,7 @@ class ForwardAuthIntegrationTest < ActionDispatch::IntegrationTest
     back = URI.parse(response.location)
     assert_equal "test.example.com", back.host
     assert_match(/\Afa_token=[\w-]+\z/, back.query)
-    assert cookies[:session_id]
+    assert cookies[Authentication::SESSION_COOKIE]
 
     # Step 3: The proxy passes the token on; it's exchanged for the app's own
     # cookie, and the browser sent on to the URL without it

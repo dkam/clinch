@@ -230,7 +230,7 @@ class TotpSecurityTest < ActionDispatch::IntegrationTest
 
     post signin_path, params: {email_address: "totp_enrol_test@example.com", password: "password123"}
     assert_redirected_to new_totp_path
-    assert_not cookies[:session_id].present?, "No session until the second factor is enrolled"
+    assert_not cookies[Authentication::SESSION_COOKIE].present?, "No session until the second factor is enrolled"
 
     get new_totp_path
     assert_response :success

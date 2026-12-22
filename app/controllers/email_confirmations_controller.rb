@@ -6,8 +6,8 @@
 class EmailConfirmationsController < ApplicationController
   allow_unauthenticated_access only: %i[show update]
   before_action :set_user_by_token, only: %i[show update]
-  rate_limit to: 5, within: 10.minutes, only: :create, with: -> { redirect_to profile_path, alert: "Too many confirmation emails. Try again later." }
-  rate_limit to: 10, within: 10.minutes, only: :update, with: -> { redirect_to signin_path, alert: "Too many attempts. Try again later." }
+  rate_limit to: 5, within: 10.minutes, only: :create, name: "send", with: -> { redirect_to profile_path, alert: "Too many confirmation emails. Try again later." }
+  rate_limit to: 10, within: 10.minutes, only: :update, name: "confirm", with: -> { redirect_to signin_path, alert: "Too many attempts. Try again later." }
 
   # Resend: a link for the pending change, or for the current address while it
   # is unverified.
@@ -50,8 +50,9 @@ class EmailConfirmationsController < ApplicationController
 
   def notify_email_change(old_email)
     new_email = @user.email_address
-    return if old_email == new_email
+    return audit("confirmed their email address", actor: @user) if old_email == new_email
 
+    audit "changed their email address", actor: @user, from: old_email, to: new_email
     context = security_event_context
     [old_email, new_email].each do |recipient|
       SecurityMailer.email_address_changed(@user, recipient: recipient, old_email: old_email, new_email: new_email, **context).deliver_later

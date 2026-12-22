@@ -13,6 +13,7 @@ module Admin
         .distinct
         .includes(:allowed_groups)
         .order(:name)
+      @recent_events = AuditEvent.about(@user).newest_first.limit(8)
     end
 
     def new
@@ -29,7 +30,7 @@ module Admin
       if @user.save
         assign_groups_from_params(@user)
         InvitationsMailer.invite_user(@user).deliver_later
-        log_admin_action("created user", @user)
+        log_admin_action("created user", @user, membership_changes({}, memberships(@user)))
         redirect_to admin_users_path, notice: "User created successfully. Invitation email sent to #{@user.email_address}."
       else
         @available_groups = Group.order(:name)
@@ -45,6 +46,7 @@ module Admin
     def update
       update_params = user_params
       old_email = @user.email_address
+      before = memberships(@user)
 
       # Disabling yourself would end your own session, and if you were the only
       # administrator, nobody could undo it without a Rails console.
@@ -76,6 +78,7 @@ module Admin
       end
 
       if @user.update(update_params)
+        end_sessions_after_password_change(@user) if @user.saved_change_to_password_digest?
         unless assign_groups_from_params(@user)
           @applications = Application.active.order(:name)
           @available_groups = Group.order(:name)
@@ -83,7 +86,7 @@ module Admin
           return
         end
         notify_email_change(@user, old_email)
-        log_admin_action("updated user", @user)
+        log_admin_update("updated user", @user, before)
         redirect_to admin_users_path, notice: "User updated successfully."
       else
         @applications = Application.active.order(:name)
@@ -99,6 +102,7 @@ module Admin
       end
 
       InvitationsMailer.invite_user(@user).deliver_later
+      log_admin_action("invited again", @user)
       redirect_to admin_users_path, notice: "Invitation email resent to #{@user.email_address}."
     end
 
@@ -130,6 +134,7 @@ module Admin
       app_claim.custom_claims = claims
 
       if app_claim.save
+        log_admin_action("set application claims for", @user, "application" => application.name, "claims" => claims)
         redirect_to edit_admin_user_path(@user), notice: "App-specific claims updated for #{application.name}."
       else
         error_message = app_claim.errors.full_messages.join(", ")
@@ -143,6 +148,7 @@ module Admin
       app_claim = @user.application_user_claims.find_by(application: application)
 
       if app_claim&.destroy
+        log_admin_action("removed application claims from", @user, "application" => application.name)
         redirect_to edit_admin_user_path(@user), notice: "App-specific claims removed for #{application.name}."
       else
         redirect_to edit_admin_user_path(@user), alert: "No claims found to remove."
@@ -181,6 +187,14 @@ module Admin
       user.groups = new_groups
       notify_admin_access_delta(admin_before, fallback_group: left_behind)
       true
+    end
+
+    # As when a user changes their own (ProfilesController): whoever was signed
+    # in with the old password is signed out, and the user is told. An admin
+    # changing theirs keeps the session they are using.
+    def end_sessions_after_password_change(user)
+      user.sessions.where.not(id: Current.session.id).destroy_all
+      SecurityMailer.password_changed(user, **security_event_context).deliver_later
     end
 
     # An admin can rewrite the address a user is identified by. That address is

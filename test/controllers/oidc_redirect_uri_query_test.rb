@@ -30,7 +30,7 @@ class OidcRedirectUriQueryTest < ActionDispatch::IntegrationTest
     authorize
     assert_response :success
 
-    post "/oauth/authorize/consent"
+    post "/oauth/authorize/consent", params: {consent_request: consent_request}
 
     assert_redirect_keeps_query
   end

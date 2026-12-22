@@ -24,6 +24,9 @@ class OidcIntrospectionTest < ActionDispatch::IntegrationTest
     @other_secret = "other-secret-value-abcdefghijklmn"
     @other = Application.create!(name: "Introspect Other", slug: "introspect-other",
       app_type: "oidc", client_secret: @other_secret, active: true)
+
+    # Access tokens only work while their user may use the client they're for.
+    [@client, @rs, @other].each { |app| app.allowed_groups << @group }
   end
 
   def teardown

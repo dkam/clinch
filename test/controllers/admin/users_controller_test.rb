@@ -5,6 +5,7 @@ module Admin
     setup do
       @admin = users(:two) # in admin_group via fixtures
       sign_in_as(@admin)
+      confirm_password
     end
 
     test "show loads accessible applications via the user's groups" do

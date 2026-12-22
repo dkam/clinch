@@ -1,5 +1,8 @@
 module Admin
   class AccessChecksController < BaseController
+    # A question, not a change, for all that its action is called new
+    skip_before_action :require_recent_authentication
+
     def new
       load_options
       @user = User.find_by(id: params[:user_id])
