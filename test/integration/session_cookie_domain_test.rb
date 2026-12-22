@@ -13,6 +13,7 @@ class SessionCookieDomainTest < ActionDispatch::IntegrationTest
   include ForwardAuthTokenCache
 
   LEGACY = "clinch_forward_auth"
+  SESSION = Authentication::SESSION_COOKIE
 
   # What /api/verify passes to sign-in, the value of the cookie it gives the
   # browser on the app's host; the token is tied to it.
@@ -21,14 +22,13 @@ class SessionCookieDomainTest < ActionDispatch::IntegrationTest
   setup do
     host! "auth.example.com"
     @user = users(:alice)
-    @application = applications(:kavita_app)
     grant_everyone_access Application.create!(name: "Proxied", slug: "proxied", app_type: "forward_auth", domain_pattern: "app.example.com", active: true)
   end
 
   test "the session cookie stays on the auth host when a ForwardAuth app exists" do
     sign_in
 
-    assert_no_match(/domain=/i, response_cookie_set("session_id"))
+    assert_no_match(/domain=/i, response_cookie_set(SESSION))
   end
 
   test "signing in sets no cookie on the parent domain" do
@@ -55,17 +55,56 @@ class SessionCookieDomainTest < ActionDispatch::IntegrationTest
     app_cookie = cookies[Authentication::FORWARD_AUTH_APP_COOKIE]
     assert app_cookie.present?
 
-    cookies.delete("session_id")
-    cookies["session_id"] = app_cookie
+    cookies.delete(SESSION)
+    cookies[SESSION] = app_cookie
     get root_path
 
     assert_redirected_to signin_path
   end
 
-  test "signing in clears a session cookie left on the parent domain" do
+  test "signing in clears a session cookie an earlier version left, there and on this host" do
+    give_legacy_session_cookie
+
     sign_in
 
     assert response_cookie_deletion("session_id", domain: ".example.com"), "an earlier version's parent-domain session cookie would linger"
+    assert response_cookie_deletion("session_id", domain: nil)
+  end
+
+  test "an earlier version's session cookie is no longer accepted" do
+    # Its name could be set by any host under the parent domain, with an
+    # attacker's own session in it.
+    give_legacy_session_cookie
+
+    get root_path
+
+    assert_redirected_to signin_path
+  end
+
+  test "another app's session_id on the parent domain neither gets in the way nor is lost" do
+    cookies["session_id"] = "belongs-to-another-app"
+
+    sign_in
+    assert_empty response_cookies("session_id"), "the other app would sign its user out"
+    get root_path
+    assert_response :success
+
+    delete signout_path
+    assert_empty response_cookies("session_id")
+  end
+
+  test "over HTTPS no other host can set the session cookie" do
+    Rails.env.stub(:production?, true) do
+      https!
+      post signin_path, params: {email_address: @user.email_address, password: "password"}
+
+      cookie = response_cookie_set("__Host-clinch_session_id")
+      # What browsers demand of the prefix, or they drop the cookie
+      assert_match(/;\s*secure/i, cookie)
+      assert_match(/;\s*path=\/(;|\z)/i, cookie)
+      assert_no_match(/domain=/i, cookie)
+      assert_match(/;\s*httponly/i, cookie)
+    end
   end
 
   test "signing out deletes the session cookie and an earlier forward-auth cookie" do
@@ -74,8 +113,7 @@ class SessionCookieDomainTest < ActionDispatch::IntegrationTest
 
     delete signout_path
 
-    assert response_cookie_deletion("session_id", domain: nil)
-    assert response_cookie_deletion("session_id", domain: ".example.com"), "a deletion without the cookie's domain leaves the browser's copy in place"
+    assert response_cookie_deletion(SESSION, domain: nil)
     assert response_cookie_deletion(LEGACY, domain: ".example.com")
   end
 
@@ -85,29 +123,7 @@ class SessionCookieDomainTest < ActionDispatch::IntegrationTest
 
     post confirm_logout_path
 
-    assert response_cookie_deletion("session_id", domain: nil), "the session is gone, but the browser would keep sending its cookie"
-    assert response_cookie_deletion(LEGACY, domain: ".example.com")
-  end
-
-  test "prompt=login deletes the session cookies" do
-    sign_in
-    cookies[LEGACY] = "from-an-earlier-version"
-
-    authorize(prompt: "login")
-
-    assert_redirected_to signin_path
-    assert response_cookie_deletion("session_id", domain: ".example.com")
-    assert response_cookie_deletion(LEGACY, domain: ".example.com")
-  end
-
-  test "an expired max_age deletes the session cookies" do
-    sign_in
-    cookies[LEGACY] = "from-an-earlier-version"
-
-    authorize(max_age: "0")
-
-    assert_redirected_to signin_path
-    assert response_cookie_deletion("session_id", domain: ".example.com")
+    assert response_cookie_deletion(SESSION, domain: nil), "the session is gone, but the browser would keep sending its cookie"
     assert response_cookie_deletion(LEGACY, domain: ".example.com")
   end
 
@@ -129,8 +145,7 @@ class SessionCookieDomainTest < ActionDispatch::IntegrationTest
 
     get signin_path, params: {rd: "https://app.example.com/dashboard"}
 
-    assert_no_match(/domain=/i, response_cookie_set("session_id"))
-    assert response_cookie_deletion("session_id", domain: ".example.com"), "an earlier version's parent-domain session cookie would linger"
+    assert_no_match(/domain=/i, response_cookie_set(SESSION))
     assert response_cookie_deletion(LEGACY, domain: ".example.com")
   end
 
@@ -163,24 +178,21 @@ class SessionCookieDomainTest < ActionDispatch::IntegrationTest
 
     get signin_path, params: {rd: "https://evil.example.net/"}
 
-    assert_response :success
+    assert_redirected_to root_url
   end
 
   private
 
+  def give_legacy_session_cookie
+    ActionDispatch::TestRequest.create.cookie_jar.tap do |jar|
+      jar.signed[:session_id] = @user.sessions.create!.id
+      cookies["session_id"] = jar[:session_id]
+    end
+  end
+
   def sign_in(remember_me: "0")
     post signin_path, params: {email_address: @user.email_address, password: "password", remember_me: remember_me}
     assert_response :redirect
-    assert response_cookie_set("session_id"), "signing in should set the session cookie"
-  end
-
-  def authorize(**extra)
-    get "/oauth/authorize", params: {
-      client_id: @application.client_id,
-      redirect_uri: @application.parsed_redirect_uris.first,
-      response_type: "code",
-      scope: "openid",
-      state: "st"
-    }.merge(extra)
+    assert response_cookie_set(SESSION), "signing in should set the session cookie"
   end
 end

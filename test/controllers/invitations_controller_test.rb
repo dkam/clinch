@@ -53,7 +53,7 @@ class InvitationsControllerTest < ActionDispatch::IntegrationTest
     @user.reload
     assert_equal "active", @user.status
     assert @user.authenticate("newpassword123")
-    assert cookies[:session_id] # Should be signed in
+    assert cookies[Authentication::SESSION_COOKIE] # Should be signed in
   end
 
   test "should reject invitation with password mismatch" do
@@ -67,7 +67,7 @@ class InvitationsControllerTest < ActionDispatch::IntegrationTest
 
     @user.reload
     assert_equal "pending_invitation", @user.status
-    assert_nil cookies[:session_id] # Should not be signed in
+    assert_nil cookies[Authentication::SESSION_COOKIE] # Should not be signed in
   end
 
   test "should reject invitation with missing password" do
@@ -82,7 +82,7 @@ class InvitationsControllerTest < ActionDispatch::IntegrationTest
 
     @user.reload
     assert_equal "pending_invitation", @user.status
-    assert_nil cookies[:session_id] # Should not be signed in
+    assert_nil cookies[Authentication::SESSION_COOKIE] # Should not be signed in
   end
 
   test "should reject invitation with short password" do
@@ -120,7 +120,7 @@ class InvitationsControllerTest < ActionDispatch::IntegrationTest
     }
 
     assert_redirected_to root_path
-    assert cookies[:session_id]
+    assert cookies[Authentication::SESSION_COOKIE]
 
     @user.reload
     assert_equal 1, @user.sessions.count

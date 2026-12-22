@@ -41,7 +41,7 @@ class OidcInactiveClientTest < ActionDispatch::IntegrationTest
     assert_response :success
 
     @application.update!(active: false)
-    post "/oauth/authorize/consent"
+    post "/oauth/authorize/consent", params: {consent_request: consent_request}
 
     assert_response :bad_request
     assert_nil response.location

@@ -44,11 +44,11 @@ CLN-03 below overlaps with its "Per-Account Rate Limiting" entry.
 | [CLN-13](#cln-13-actioncable-connection-skips-session-expiry-and-active-user-checks) | ActionCable connection skips session expiry and active-user checks | Low | **Fixed** | Small |
 | [CLN-14](#cln-14-userinfo-accepts-the-access-token-in-the-query-string) | Userinfo accepts the access token in the query string | Low | **Fixed** | Small |
 | [CLN-15](#cln-15-encryption-still-accepts-unencrypted-totp-secrets) | Encryption still accepts unencrypted TOTP secrets | Low | **Fixed** | Small |
-| [CLN-16](#cln-16-single-signing-key-with-no-rotation-path) | Single signing key with no rotation path | Low | By inspection | Medium |
+| [CLN-16](#cln-16-single-signing-key-with-no-rotation-path) | Single signing key with no rotation path | Low | **Fixed** | Medium |
 | [CLN-17](#cln-17-forward-auth-api-key-path-allows-requests-with-no-host-header) | Forward-auth API key path allows requests with no host header | Low | **Fixed** | Small |
 | [CLN-18](#cln-18-backchannel-logout-leaves-a-dns-rebinding-window-after-the-ssrf-check) | Backchannel logout leaves a DNS rebinding window after the SSRF check | Low | **Fixed** | Small |
 | [CLN-19](#cln-19-webauthn-failures-echo-library-exception-text-to-the-client) | WebAuthn failures echo library exception text to the client | Low | **Fixed** | Small |
-| [CLN-20](#cln-20-no-audit-log-of-admin-actions-or-authentication-events) | No audit log of admin actions or authentication events | Low | Gap | Large |
+| [CLN-20](#cln-20-no-audit-log-of-admin-actions-or-authentication-events) | No audit log of admin actions or authentication events | Low | **Fixed** | Large |
 
 ---
 
@@ -160,10 +160,11 @@ sent back to an app the cookie reaches, or it would go round in a loop. Sign-in,
 redirect, sign-out (including OIDC logout) and the authorize paths also clear a
 session cookie an earlier version left on the parent domain. The README states
 the trust boundary. Tests: `test/integration/session_cookie_domain_test.rb` and
-`test/controllers/api/forward_auth_controller_test.rb`. Not covered: a sibling
-host can still plant its own signed `session_id` on the parent domain (session
-swapping); a `__Host-` cookie name would stop that, at the cost of signing
-everyone out.
+`test/controllers/api/forward_auth_controller_test.rb`. Session swapping, where
+a sibling host plants its own signed `session_id` on the parent domain, was left
+open then. Since 22 December 2026 the cookie is `__Host-clinch_session_id`,
+which no other host can set, and `session_id` is no longer read, so upgrading
+signs everyone out of Clinch once.
 
 CLN-15, 18 October 2026: `EncryptPlaintextTotpSecrets` encrypts any TOTP secret
 left in plaintext (and clears empty ones), and `support_unencrypted_data` is
@@ -176,7 +177,19 @@ certificate check, and refuses a hostname that does not resolve. It also keeps
 the logout URI's query string, which the spec allows. Tests:
 `test/jobs/backchannel_logout_job_test.rb`.
 
-Still open: CLN-16, CLN-20.
+CLN-16, 22 December 2026: a new key is listed in JWKS a day before it is used,
+and the old one until everything it signed has expired. Tasks rotate the stored
+key, or replace one that leaked; a key from the environment has
+`OIDC_PREVIOUS_PRIVATE_KEY` beside it. The procedure is in
+[oidc-key-setup.md](oidc-key-setup.md#key-rotation). Tests:
+`test/services/oidc_signing_key_rotation_test.rb`.
+
+CLN-20, 22 December 2026: `audit_events` records sign-ins, failed sign-ins,
+account changes and admin changes with what changed. Administrators read it
+under Activity, on the dashboard and on each user's page. Events can't be
+edited, and are kept for a year. Tests: `test/integration/audit_log_test.rb`.
+
+Nothing from this review is still open.
 
 ---
 
@@ -587,7 +600,7 @@ existing rows and set the flag to false.
 
 **Severity:** Low · **Effort:** Medium
 
-- [ ] Fixed
+- [x] Fixed — fixed 22 December 2026, regression tests in place
 
 JWKS publishes one RSA key, from `OIDC_PRIVATE_KEY` or, since 0.19.0, generated
 and kept in `oidc_signing_keys`. Rotating it
@@ -650,7 +663,7 @@ message and return a fixed string.
 
 **Severity:** Low · **Effort:** Large
 
-- [ ] Fixed
+- [x] Fixed — fixed 22 December 2026, regression tests in place
 
 Sign-ins, failed attempts, admin edits to users, groups, and applications, and
 credential changes are written to the application log only, at varying levels.

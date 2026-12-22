@@ -79,6 +79,7 @@ class OidcRegistrationController < ApplicationController
     unless application.save
       return register_error("invalid_client_metadata", application.errors.full_messages.join("; "))
     end
+    audit "registered application", application, actor: nil, redirect_uris: redirect_uris.join(", ")
 
     body = {
       client_id: application.client_id,

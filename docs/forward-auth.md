@@ -22,7 +22,7 @@ Example: `https://clinch.example.com/signin?rd=https://metube.example.com/&rm=GE
 
 ### Tip 2: A Cookie for Each App, Set on the App's Own Host ✅
 
-Clinch's session cookie (`session_id`) stays on Clinch's own host. Each app behind ForwardAuth gets a cookie of its own, `clinch_app_session` (`__Host-clinch_app_session` over HTTPS), which `/api/verify` sets on the app's host with no `Domain`. The browser sends it to that host alone. Nothing is set on the parent domain ([ADR 0009](decisions/0009-forward-auth-cookie-per-host.md)).
+Clinch's session cookie (`clinch_session_id`, `__Host-clinch_session_id` over HTTPS) stays on Clinch's own host. Each app behind ForwardAuth gets a cookie of its own, `clinch_app_session` (`__Host-clinch_app_session` over HTTPS), which `/api/verify` sets on the app's host with no `Domain`. The browser sends it to that host alone. Nothing is set on the parent domain ([ADR 0009](decisions/0009-forward-auth-cookie-per-host.md)).
 
 ```ruby
 cookies.signed["__Host-clinch_app_session"] = {

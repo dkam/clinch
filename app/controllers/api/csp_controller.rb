@@ -67,11 +67,12 @@ module Api
 
     # Report fields come from whoever sent the request and end up in log files
     # and Sentry. Only strings are kept, cut to length, with control characters
-    # written out so that a newline can't start a forged log line.
+    # written out so that a newline can't start a forged log line. The page a
+    # report is about may be one that an emailed link opened.
     def clean(value)
       return nil unless value.is_a?(String)
 
-      value[0, MAX_FIELD_LENGTH].gsub(/[[:cntrl:]]/) { |char| format("\\x%02X", char.ord) }
+      Clinch::LinkTokens.filter(value[0, MAX_FIELD_LENGTH]).gsub(/[[:cntrl:]]/) { |char| format("\\x%02X", char.ord) }
     end
   end
 end

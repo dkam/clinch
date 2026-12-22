@@ -1,0 +1,25 @@
+<div class="mb-6">
+  <h1 class="text-2xl font-semibold text-gray-900 dark:text-gray-100">Activity<%= " for #{@user.email_address}" if @user %></h1>
+  <p class="mt-2 text-sm text-gray-700 dark:text-gray-300">
+    Sign-ins, changes to accounts, and what administrators change. Kept for a year.
+  </p>
+</div>
+
+<nav class="mb-4 flex flex-wrap gap-2" aria-label="Kinds of activity">
+  <% [[nil, "Everything"], *AuditEvent::KINDS.keys.map { |kind| [kind, kind.humanize] }].each do |kind, name| %>
+    <%= link_to name, admin_audit_events_path({kind: kind, user_id: @user&.id}.compact),
+        aria: {current: ("page" if kind == @kind)},
+        class: "rounded-md px-3 py-1.5 text-sm font-medium #{(kind == @kind) ? "bg-blue-100 dark:bg-blue-900/50 text-blue-700 dark:text-blue-300" : "text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700"}" %>
+  <% end %>
+</nav>
+
+<%= render "admin/audit_events/list", events: @events %>
+
+<div class="mt-4 flex justify-between text-sm font-medium">
+  <% if params[:before].present? %>
+    <%= link_to "← Newest", admin_audit_events_path({kind: @kind, user_id: @user&.id}.compact), class: "text-blue-600 hover:text-blue-500" %>
+  <% end %>
+  <% if @older_than %>
+    <%= link_to "Older →", admin_audit_events_path({kind: @kind, user_id: @user&.id, before: @older_than}.compact), rel: "next", class: "ml-auto text-blue-600 hover:text-blue-500" %>
+  <% end %>
+</div>

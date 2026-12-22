@@ -18,6 +18,11 @@ class WebauthnCredential < ApplicationRecord
   scope :recently_used, -> { where.not(last_used_at: nil).order(last_used_at: :desc) }
   scope :never_used, -> { where(last_used_at: nil) }
 
+  # The id the authenticator knows this credential by, as browsers are given it.
+  def credential_id
+    Base64.urlsafe_decode64(external_id)
+  end
+
   # Update last used timestamp and sign count after successful authentication
   # `user_verified` records whether the authenticator actually performed user
   # verification (PIN or biometric) in this ceremony, as opposed to a bare touch

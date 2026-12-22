@@ -131,7 +131,7 @@ class OidcJwtService
 
     # Decode and verify an ID token
     def decode_id_token(token)
-      JWT.decode(token, public_key, true, {algorithm: "RS256"})
+      verify(token)
     end
 
     # The claims of an ID token this provider signed, given as id_token_hint at
@@ -141,7 +141,7 @@ class OidcJwtService
     def decode_id_token_hint(token)
       return nil if token.blank?
 
-      JWT.decode(token, public_key, true, {algorithm: "RS256", verify_expiration: false, iss: issuer_url, verify_iss: true}).first
+      verify(token, verify_expiration: false, iss: issuer_url, verify_iss: true).first
     rescue JWT::DecodeError
       nil
     end
@@ -193,7 +193,7 @@ class OidcJwtService
     # JWT. Never raises — every failure is an anonymous nil, because callers
     # turn it into the same opaque 401.
     def decode_access_token(token)
-      payload, header = JWT.decode(token, public_key, true, {algorithm: "RS256", verify_expiration: true})
+      payload, header = verify(token, verify_expiration: true)
       return nil unless header["typ"] == "at+jwt"
       return nil unless payload["iss"] == issuer_url
 
@@ -202,19 +202,19 @@ class OidcJwtService
       nil
     end
 
-    # Get the public key in JWK format for the JWKS endpoint
+    # The public keys in JWK format for the JWKS endpoint, the one in use first
     def jwks
       {
-        keys: [
+        keys: public_keys.map { |kid, key|
           {
             kty: "RSA",
-            kid: key_id,
+            kid: kid,
             use: "sig",
             alg: "RS256",
-            n: Base64.urlsafe_encode64(public_key.n.to_s(2), padding: false),
-            e: Base64.urlsafe_encode64(public_key.e.to_s(2), padding: false)
+            n: Base64.urlsafe_encode64(key.n.to_s(2), padding: false),
+            e: Base64.urlsafe_encode64(key.e.to_s(2), padding: false)
           }
-        ]
+        }
       }
     end
 
@@ -232,50 +232,66 @@ class OidcJwtService
       end
     end
 
-    # The RSA public key — public by definition; it is published at
-    # /.well-known/jwks.json.
+    # The public half of the key in use — public by definition; it is published
+    # at /.well-known/jwks.json.
     def public_key
-      @public_key ||= private_key.public_key
+      private_key.public_key
+    end
+
+    # Whether the key comes from the environment or credentials, so that Clinch
+    # can't rotate it.
+    def key_configured?
+      configured_key(:oidc_private_key).present?
     end
 
     private
 
-    # Get or generate RSA private key
+    # The key to sign with. Looked up each time, so that a rotation reaches
+    # every process without a restart.
     def private_key
-      @private_key ||= begin
-        key_source = nil
+      load_key(configured_key(:oidc_private_key) || OidcSigningKey.current.private_key_pem)
+    end
 
-        # Try ENV variable first (best for Docker)
-        if ENV["OIDC_PRIVATE_KEY"].present?
-          key_source = ENV["OIDC_PRIVATE_KEY"]
-        # Then try Rails credentials
-        elsif Rails.application.credentials.oidc_private_key.present?
-          key_source = Rails.application.credentials.oidc_private_key
-        end
+    # Every key a token may have been signed with, by key id: the one in use,
+    # and those published alongside it while keys are rotated.
+    def public_keys
+      others = if key_configured?
+        [configured_key(:oidc_previous_private_key)].compact
+      else
+        OidcSigningKey.published.map(&:private_key_pem)
+      end
 
-        if key_source.present?
-          begin
-            # Handle both actual newlines and escaped \n sequences
-            # Some .env loaders may escape newlines, so we need to convert them back
-            key_data = key_source.gsub("\\n", "\n")
-            OpenSSL::PKey::RSA.new(key_data)
-          rescue OpenSSL::PKey::RSAError => e
-            Rails.logger.error "OIDC: Failed to load private key: #{e.message}"
-            # Never log key content, only its shape
-            Rails.logger.error "OIDC: Key source length: #{key_source.length}, PEM header: #{key_data.include?("-----BEGIN")}, lines: #{key_data.count("\n") + 1}"
-            raise "Invalid OIDC private key format. Please ensure the key is in PEM format with proper newlines."
-          end
-        else
-          # Generated once and kept in the database; see OidcSigningKey.
-          OpenSSL::PKey::RSA.new(OidcSigningKey.pem)
-        end
+      [private_key, *others.map { |source| load_key(source) }].to_h { |key| [key_id(key), key.public_key] }
+    end
+
+    def verify(token, **options)
+      JWT.decode(token, nil, true, {algorithm: "RS256", **options}) { |header| public_keys[header["kid"]] }
+    end
+
+    # From the environment (best for Docker), or else Rails credentials
+    def configured_key(name)
+      ENV[name.to_s.upcase].presence || Rails.application.credentials[name].presence
+    end
+
+    # Reading a key takes longer than signing with it, so each is read once.
+    def load_key(source)
+      @loaded_keys ||= {}
+      @loaded_keys[source] ||= begin
+        # Handle both actual newlines and escaped \n sequences
+        # Some .env loaders may escape newlines, so we need to convert them back
+        key_data = source.gsub("\\n", "\n")
+        OpenSSL::PKey::RSA.new(key_data)
+      rescue OpenSSL::PKey::RSAError => e
+        Rails.logger.error "OIDC: Failed to load private key: #{e.message}"
+        # Never log key content, only its shape
+        Rails.logger.error "OIDC: Key source length: #{source.length}, PEM header: #{key_data.include?("-----BEGIN")}, lines: #{key_data.count("\n") + 1}"
+        raise "Invalid OIDC private key format. Please ensure the key is in PEM format with proper newlines."
       end
     end
 
-    # Get the corresponding public key
     # Key identifier (fingerprint of the public key)
-    def key_id
-      @key_id ||= Digest::SHA256.hexdigest(public_key.to_pem)[0..15]
+    def key_id(key = private_key)
+      Digest::SHA256.hexdigest(key.public_key.to_pem)[0..15]
     end
 
     # Check if a claim should be included based on claims parameter

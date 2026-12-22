@@ -1,6 +1,6 @@
 # OIDC Private Key Setup
 
-Clinch signs ID tokens, JWT access tokens and logout tokens with an RSA private key. **This key must persist across deployments** or all existing tokens will become invalid.
+Clinch signs ID tokens, JWT access tokens and logout tokens with an RSA private key. **This key must persist across deployments**, or tokens stop being accepted. To change it on purpose, see [Key rotation](#key-rotation).
 
 ## Default: let Clinch generate it
 
@@ -48,7 +48,7 @@ docker compose up -d
 
 ```bash
 # In Rails console
-bin/rails runner "puts OidcJwtService.send(:private_key).present? ? 'Key loaded' : 'Key missing'"
+bin/rails runner "puts OidcJwtService.key_configured? ? 'Using your key' : 'Using a generated key'"
 ```
 
 ---
@@ -58,7 +58,7 @@ bin/rails runner "puts OidcJwtService.send(:private_key).present? ? 'Key loaded'
 | Feature | ENV Variable | Rails Credentials |
 |---------|-------------|-------------------|
 | **Best for** | Docker, 12-factor | Simple deployments |
-| **Key rotation** | Easy (just update ENV) | Medium (re-encrypt) |
+| **Key rotation** | By hand, in three steps | By hand, in three steps |
 | **Per-environment** | Yes (dev/staging/prod can differ) | No (same key everywhere) |
 | **Secrets manager** | Compatible (AWS Secrets, etc.) | Needs RAILS_MASTER_KEY |
 | **Setup complexity** | Low | Medium |
@@ -70,7 +70,8 @@ bin/rails runner "puts OidcJwtService.send(:private_key).present? ? 'Key loaded'
 ## Security Best Practices
 
 ### DO:
-- ✅ Generate the key once and keep it forever
+- ✅ Keep the key between deployments
+- ✅ Replace it at once if it may have leaked
 - ✅ Store in secret manager (AWS Secrets Manager, 1Password, etc.)
 - ✅ Use strong key (2048-bit RSA minimum)
 - ✅ Backup the key securely
@@ -79,15 +80,59 @@ bin/rails runner "puts OidcJwtService.send(:private_key).present? ? 'Key loaded'
 ### DON'T:
 - ❌ Commit the key to git (except encrypted credentials)
 - ❌ Share the key in Slack/email
-- ❌ Regenerate the key (invalidates all tokens)
+- ❌ Swap the key without keeping the old one published (apps refuse tokens until they catch up)
 - ❌ Store in `.env` if it's committed to git
 - ❌ Use the same key for multiple environments
 
 ---
 
-## Key Rotation (Advanced)
+## Key rotation
 
-Todo
+Apps check Clinch's tokens against the keys listed at `/.well-known/jwks.json`,
+and many keep a copy of that list. So a new key has to be listed before it is
+used, and the old one has to stay listed until the last token it signed has
+expired, which takes up to 24 hours.
+
+### If Clinch generated the key
+
+```bash
+docker compose exec clinch bin/rails clinch:signing_key:rotate
+```
+
+This lists a new key straight away, starts signing with it 24 hours later, and
+withdraws the old one 25 hours after that. Nobody is signed out and nothing
+needs a restart.
+
+### If the key may have leaked
+
+Someone who has the key can sign in to your apps as anyone, so don't wait:
+
+```bash
+docker compose exec clinch bin/rails clinch:signing_key:replace
+```
+
+The old key is withdrawn at once. Apps refuse the tokens it signed, forged ones
+included, as soon as they fetch the list again. Restart any app that keeps its
+copy for longer. People may have to sign in to their apps again.
+
+### If you supply the key
+
+`OIDC_PREVIOUS_PRIVATE_KEY` names a second key that is listed but signs nothing.
+(In Rails credentials, that is `oidc_previous_private_key`.) Its public half is
+enough.
+
+1. Generate the new key and set `OIDC_PREVIOUS_PRIVATE_KEY` to it. Recreate the
+   container and wait a day, so that apps learn of it.
+2. Swap the two: the new key in `OIDC_PRIVATE_KEY`, the old one in
+   `OIDC_PREVIOUS_PRIVATE_KEY`. Recreate the container and wait another day.
+3. Remove `OIDC_PREVIOUS_PRIVATE_KEY`.
+
+If the key may have leaked, put a new one in `OIDC_PRIVATE_KEY`, leave
+`OIDC_PREVIOUS_PRIVATE_KEY` empty, and recreate the container.
+
+The same steps move you from a generated key to one of your own, except that the
+generated key isn't listed once `OIDC_PRIVATE_KEY` is set. Expect apps to refuse
+tokens signed before the change.
 
 ---
 
@@ -121,7 +166,7 @@ The key is changing between boots. Check that `OIDC_PRIVATE_KEY` isn't being set
 ### All tokens invalid after deployment
 
 The key changed. You either:
-- Regenerated the key (don't do this!)
+- Changed the key without the steps in [Key rotation](#key-rotation)
 - Removed `OIDC_PRIVATE_KEY`, so Clinch fell back to its stored key (or generated one)
 - Restored the database with a different `SECRET_KEY_BASE`
 - The key wasn't loaded correctly

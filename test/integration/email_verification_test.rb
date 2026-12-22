@@ -121,6 +121,7 @@ class EmailVerificationTest < ActionDispatch::IntegrationTest
 
   test "an admin changing someone's address leaves it unverified and asks the new address to confirm" do
     sign_in_as(users(:two)) # in admin_group via fixtures
+    confirm_password
 
     perform_enqueued_jobs do
       patch admin_user_path(@alice), params: {user: {email_address: "alice-by-admin@example.com"}}

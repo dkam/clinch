@@ -5,6 +5,7 @@ module Admin
     setup do
       @admin = users(:two)
       sign_in_as(@admin)
+      confirm_password
       @group = groups(:one)
     end
 

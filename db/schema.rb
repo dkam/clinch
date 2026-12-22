@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_14_000003) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_22_000003) do
   create_table "active_storage_attachments", force: :cascade do |t|
     t.bigint "blob_id", null: false
     t.datetime "created_at", null: false
@@ -130,6 +130,22 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_14_000003) do
     t.index ["slug"], name: "index_applications_on_slug", unique: true
   end
 
+  create_table "audit_events", force: :cascade do |t|
+    t.string "action", null: false
+    t.integer "actor_id"
+    t.string "actor_email"
+    t.string "subject_type"
+    t.integer "subject_id"
+    t.string "subject_label"
+    t.json "details", default: {}, null: false
+    t.string "ip_address"
+    t.string "user_agent"
+    t.datetime "created_at", null: false
+    t.index ["actor_id"], name: "index_audit_events_on_actor_id"
+    t.index ["created_at"], name: "index_audit_events_on_created_at"
+    t.index ["subject_type", "subject_id"], name: "index_audit_events_on_subject_type_and_subject_id"
+  end
+
   create_table "groups", force: :cascade do |t|
     t.boolean "admin", default: false, null: false
     t.boolean "auto_assign", default: false, null: false
@@ -155,6 +171,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_14_000003) do
     t.string "token_hmac"
     t.datetime "updated_at", null: false
     t.integer "user_id", null: false
+    t.json "claims_requests"
     t.index ["application_id", "user_id"], name: "index_oidc_access_tokens_on_application_id_and_user_id"
     t.index ["application_id"], name: "index_oidc_access_tokens_on_application_id"
     t.index ["expires_at"], name: "index_oidc_access_tokens_on_expires_at"
@@ -243,6 +260,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_14_000003) do
     t.string "token_hmac"
     t.datetime "updated_at", null: false
     t.integer "user_id", null: false
+    t.json "claims_requests"
     t.index ["application_id", "user_id"], name: "index_oidc_refresh_tokens_on_application_id_and_user_id"
     t.index ["application_id"], name: "index_oidc_refresh_tokens_on_application_id"
     t.index ["expires_at"], name: "index_oidc_refresh_tokens_on_expires_at"
@@ -259,6 +277,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_14_000003) do
     t.text "private_key_pem", null: false
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.datetime "active_from", null: false
   end
 
   create_table "oidc_user_consents", force: :cascade do |t|

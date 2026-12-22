@@ -21,6 +21,7 @@ class ApiKeysController < ApplicationController
 
     if @api_key.save
       SecurityMailer.api_key_created(Current.session.user, name: @api_key.name, **security_event_context).deliver_later
+      audit "created API key", @api_key, application: @api_key.application.name
       flash[:api_key_token] = @api_key.plaintext_token
       redirect_to api_key_path(@api_key)
     else
@@ -54,6 +55,7 @@ class ApiKeysController < ApplicationController
       redirect_to api_key_path(@api_key), notice: "Nothing changed."
     else
       SecurityMailer.api_key_updated(@api_key.user, name: @api_key.name, changes: changes, **security_event_context).deliver_later
+      audit "changed API key", @api_key, **changes.symbolize_keys
       redirect_to api_key_path(@api_key), notice: "API key updated."
     end
   end
@@ -64,6 +66,7 @@ class ApiKeysController < ApplicationController
     @api_key.event_context = event_context
     @api_key.revoke!
     SecurityMailer.api_key_revoked(@api_key.user, name: @api_key.name, **security_event_context).deliver_later
+    audit "revoked API key", @api_key
     redirect_to api_keys_path, notice: "API key revoked."
   end
 

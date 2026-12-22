@@ -1,3 +1,8 @@
+<% content_for :head do %>
+  <%# Going back here once signed in has to ask Clinch again, not show Turbo's copy. %>
+  <meta name="turbo-cache-control" content="no-cache">
+<% end %>
+
 <div class="mx-auto max-w-md w-full" data-controller="webauthn login-form" data-webauthn-check-url-value="/webauthn/check">
   <div class="mb-8">
     <h1 class="font-bold text-4xl text-center">Sign in to Clinch</h1>
@@ -5,6 +10,7 @@
 
   <%= form_with url: signin_path, class: "contents", data: { controller: "form-errors" } do |form| %>
     <%= hidden_field_tag :rd, params[:rd] if params[:rd].present? %>
+    <%= hidden_field_tag :fa_state, params[:fa_state] if params[:fa_state].present? %>
     <div class="my-5">
       <%= form.label :email_address, "Email Address", class: "block font-medium text-sm text-gray-700 dark:text-gray-300" %>
       <%= form.email_field :email_address,
@@ -15,6 +21,12 @@
           value: @login_hint || params[:email_address],
           data: { action: "blur->webauthn#checkWebAuthnSupport change->webauthn#checkWebAuthnSupport" },
           class: "block shadow-sm rounded-md border border-gray-400 focus:outline-blue-600 px-3 py-2 mt-2 w-full dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100" %>
+    </div>
+
+    <%# Outside both sections below, because it goes for either way of signing in. %>
+    <div class="my-5 flex items-center">
+      <%= form.check_box :remember_me, { class: "rounded border-gray-400 text-blue-600 focus:ring-blue-500 dark:border-gray-600 dark:bg-gray-800" }, "1", "0" %>
+      <%= form.label :remember_me, "Remember me for 30 days", class: "ml-2 text-sm text-gray-600 dark:text-gray-400" %>
     </div>
 
     <!-- WebAuthn section - initially hidden -->
@@ -32,7 +44,8 @@
 
       <button type="button"
               data-action="click->webauthn#authenticate"
-              class="w-full rounded-md px-3.5 py-2.5 bg-green-600 hover:bg-green-500 text-white font-medium cursor-pointer flex items-center justify-center">
+              data-webauthn-target="authenticateButton"
+              class="w-full rounded-md px-3.5 py-2.5 bg-green-600 hover:bg-green-500 text-white font-medium cursor-pointer disabled:opacity-75 disabled:cursor-wait flex items-center justify-center">
         <svg class="w-5 h-5 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z"></path>
         </svg>
@@ -51,11 +64,6 @@
             placeholder: "Enter your password",
             maxlength: 72,
             class: "block shadow-sm rounded-md border border-gray-400 focus:outline-blue-600 px-3 py-2 mt-2 w-full dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100" %>
-      </div>
-
-      <div class="my-5 flex items-center">
-        <%= form.check_box :remember_me, { class: "rounded border-gray-400 text-blue-600 focus:ring-blue-500 dark:border-gray-600 dark:bg-gray-800" }, "1", "0" %>
-        <%= form.label :remember_me, "Remember me for 30 days", class: "ml-2 text-sm text-gray-600 dark:text-gray-400" %>
       </div>
 
       <div class="my-5">

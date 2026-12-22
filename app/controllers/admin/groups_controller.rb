@@ -55,7 +55,7 @@ module Admin
         end
 
         notify_admin_access_delta(admin_before, fallback_group: @group)
-        log_admin_action("created group", @group, admin: @group.admin?)
+        log_admin_action("created group", @group, {"admin" => @group.admin?, **membership_changes({}, memberships(@group))})
         redirect_to admin_group_path(@group), notice: "Group created successfully."
       else
         @available_users = User.order(:email_address)
@@ -72,6 +72,7 @@ module Admin
     def update
       update_params = group_params
       admin_before = admin_user_ids
+      before = memberships(@group)
 
       # Parse custom_claims JSON if provided
       if update_params[:custom_claims].present?
@@ -113,7 +114,7 @@ module Admin
 
       if saved
         notify_admin_access_delta(admin_before, fallback_group: @group)
-        log_admin_action("updated group", @group, admin: @group.admin?)
+        log_admin_update("updated group", @group, before)
         redirect_to admin_group_path(@group), notice: "Group updated successfully."
       else
         @available_users = User.order(:email_address)
@@ -124,6 +125,7 @@ module Admin
 
     def destroy
       admin_before = admin_user_ids
+      before = memberships(@group)
       destroyed = Group.transaction do
         next false unless @group.destroy
 
@@ -136,7 +138,7 @@ module Admin
       end
 
       notify_admin_access_delta(admin_before, fallback_group: @group)
-      log_admin_action("deleted group", @group, admin: @group.admin?)
+      log_admin_action("deleted group", @group, {"admin" => @group.admin?, **membership_changes(before, {})})
       redirect_to admin_groups_path, notice: "Group deleted successfully."
     end
 

@@ -3,6 +3,8 @@
 
 return unless ENV["SENTRY_DSN"].present?
 
+require_relative "../../lib/clinch/link_tokens"
+
 Sentry.init do |config|
   config.dsn = ENV["SENTRY_DSN"]
 
@@ -102,8 +104,11 @@ Sentry.init do |config|
       end
     end
 
-    event
+    Clinch::LinkTokens.filter_sentry_event(event)
   end
+
+  # Performance samples don't pass through before_send.
+  config.before_send_transaction = ->(event, _hint) { Clinch::LinkTokens.filter_sentry_event(event) }
 
   # Scrub sensitive data out of breadcrumbs.
   config.before_breadcrumb = lambda do |breadcrumb, _hint|

@@ -17,9 +17,9 @@ class OidcTokenCleanupJob < ApplicationJob
     deleted_count = old_revoked_access_tokens.delete_all
     Rails.logger.info "OIDC Token Cleanup: Deleted #{deleted_count} old revoked access tokens"
 
-    old_revoked_refresh_tokens = OidcRefreshToken.where("revoked_at < ?", 30.days.ago)
-    deleted_count = old_revoked_refresh_tokens.delete_all
-    Rails.logger.info "OIDC Token Cleanup: Deleted #{deleted_count} old revoked refresh tokens"
+    # Revoked refresh tokens stay until they expire, above. Presenting one again
+    # is how a stolen token is noticed, and that needs its row: with a 90-day
+    # lifetime, deleting it after 30 let a thief's copy carry on unnoticed.
 
     # Delete old used authorization codes (after 7 days)
     old_auth_codes = OidcAuthorizationCode.where("created_at < ?", 7.days.ago)
@@ -35,5 +35,12 @@ class OidcTokenCleanupJob < ApplicationJob
     expired_device_codes = OidcDeviceCode.where("expires_at < ?", 1.hour.ago)
     deleted_count = expired_device_codes.delete_all
     Rails.logger.info "OIDC Token Cleanup: Deleted #{deleted_count} expired device codes"
+
+    deleted_count = AuditEvent.prune
+    Rails.logger.info "OIDC Token Cleanup: Deleted #{deleted_count} old audit events"
+
+    # Delete signing keys whose last token has expired since they were rotated out
+    deleted_count = OidcSigningKey.prune
+    Rails.logger.info "OIDC Token Cleanup: Deleted #{deleted_count} retired signing keys"
   end
 end

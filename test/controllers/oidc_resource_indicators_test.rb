@@ -28,6 +28,7 @@ class OidcResourceIndicatorsTest < ActionDispatch::IntegrationTest
     # introspect tokens bound to it (see OidcController#caller_may_introspect?).
     @resource = Application.create!(name: "Resource RS", slug: "resource-rs2", app_type: "oidc",
       client_secret: @resource_secret, active: true, resource_identifiers: [RESOURCE].to_json)
+    @resource.allowed_groups << @group
   end
 
   def teardown

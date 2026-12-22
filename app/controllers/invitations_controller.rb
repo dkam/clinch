@@ -23,12 +23,17 @@ class InvitationsController < ApplicationController
       # The invitation link went to this address, so following it proves it.
       @user.update!(status: :active, email_verified_at: Time.current)
       @user.sessions.destroy_all
+      audit "accepted their invitation", actor: @user
 
       if @user.totp_required? && !@user.totp_enabled?
         begin_required_totp_setup(@user)
         redirect_to new_totp_path, alert: "Your administrator requires two-factor authentication. Please set it up now to continue."
+      elsif @user.totp_enabled?
+        # Invited again, with an authenticator from before. The link proves only
+        # that they read their email, so they sign in with both factors.
+        redirect_to signin_path, notice: "Your password has been set. Please sign in."
       else
-        start_new_session_for @user
+        start_new_session_for @user, with: "an invitation"
         redirect_to root_path, notice: "Your account has been set up successfully. Welcome!"
       end
     else

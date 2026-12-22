@@ -29,18 +29,17 @@ export default class extends Controller {
       return;
     }
 
-    if (detail.hasWebauthn) {
-      this.webauthnSectionTarget.classList.remove('hidden');
+    // Required only means something once there is a passkey to use
+    const passkeyOnly = detail.hasWebauthn && detail.requiresWebauthn;
+    const either = detail.hasWebauthn && !passkeyOnly;
 
-      // If WebAuthn is required, hide password section
-      if (detail.requiresWebauthn) {
-        this.passwordSectionTarget.classList.add('hidden');
-      } else {
-        // Show both options with a divider
-        this.passwordSectionTarget.classList.add('border-t', 'pt-4', 'mt-4');
-        this.addOrDivider();
-      }
-    }
+    // Both ways too: the address may since have changed to one with no passkey
+    this.webauthnSectionTarget.classList.toggle('hidden', !detail.hasWebauthn);
+    this.passwordSectionTarget.classList.toggle('hidden', passkeyOnly);
+    ['border-t', 'pt-4', 'mt-4'].forEach((name) => this.passwordSectionTarget.classList.toggle(name, either));
+
+    if (either) this.addOrDivider();
+    this.element.querySelector('.login-divider')?.classList.toggle('hidden', !either);
   }
 
   handlePasskeyRegistered(event) {

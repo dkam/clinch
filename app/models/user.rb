@@ -52,6 +52,11 @@ class User < ApplicationRecord
   # a future API — can change the address and leave it marked verified.
   before_save :unverify_changed_email
 
+  # Changing the password is how someone takes an account back. An address
+  # change asked for before that may not have been theirs, and its link would
+  # still hand the account over, so it has to be asked for again.
+  before_save :drop_pending_email_change, if: :will_save_change_to_password_digest?
+
   # Enum - automatically creates scopes (User.active, User.disabled, etc.)
   enum :status, {active: 0, disabled: 1, pending_invitation: 2}
 
@@ -360,6 +365,10 @@ class User < ApplicationRecord
 
     self.email_verified_at = nil
     # A pending change was made against the old address; it no longer applies.
+    self.unconfirmed_email = nil unless will_save_change_to_unconfirmed_email?
+  end
+
+  def drop_pending_email_change
     self.unconfirmed_email = nil unless will_save_change_to_unconfirmed_email?
   end
 

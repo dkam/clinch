@@ -1,16 +1,21 @@
 class SessionsController < ApplicationController
   allow_unauthenticated_access only: %i[new create verify_totp webauthn_challenge webauthn_verify]
-  rate_limit to: 20, within: 3.minutes, only: :create, with: -> { redirect_to signin_path, alert: "Too many attempts. Try again later." }
+  # Each needs a name of its own, or all three would share one counter, and a
+  # few mistyped passwords or codes would use up the passkey limit too.
+  rate_limit to: 20, within: 3.minutes, only: :create, name: "password", with: -> { redirect_to signin_path, alert: "Too many attempts. Try again later." }
   # POST only: loading the code form is not an attempt (CLN-03).
-  rate_limit to: 10, within: 3.minutes, only: :verify_totp, if: -> { request.post? }, with: -> { redirect_to totp_verification_path, alert: "Too many attempts. Try again later." }
-  rate_limit to: 10, within: 3.minutes, only: [:webauthn_challenge, :webauthn_verify], with: -> { render json: {error: "Too many attempts. Try again later."}, status: :too_many_requests }
+  rate_limit to: 10, within: 3.minutes, only: :verify_totp, name: "totp", if: -> { request.post? }, with: -> { redirect_to totp_verification_path, alert: "Too many attempts. Try again later." }
+  # A sign-in takes two of these, a challenge and its answer.
+  rate_limit to: 20, within: 3.minutes, only: [:webauthn_challenge, :webauthn_verify], name: "passkey", with: -> { render json: {error: "Too many attempts. Try again later."}, status: :too_many_requests }
+
+  # Going back to a sign-in page has to ask Clinch again: a copy the browser
+  # kept would offer to sign in someone who already has.
+  before_action :no_store, only: [:new, :verify_totp]
 
   # How long a half-finished sign-in (password accepted, second factor pending;
   # or a passkey challenge issued) stays open. Without it the second-factor
   # step could be held open indefinitely (CLN-03).
   PENDING_SIGN_IN_TTL = 5.minutes
-
-  THROTTLED_MESSAGE = "Too many failed attempts for this account. Try again later.".freeze
 
   def new
     # Redirect to signup if this is first run
@@ -25,26 +30,30 @@ class SessionsController < ApplicationController
     # /api/verify sends a browser here when it has no cookie for the app. One
     # that is signed in on this host goes straight back with a one-time token,
     # which /api/verify exchanges for the app's own cookie (ADR 0009). Writing
-    # the session cookie again clears what earlier versions left on the
-    # parent domain.
-    if authenticated? && (return_to = validate_redirect_url(params[:rd]))
+    # the session cookie again clears what earlier versions left behind.
+    # Signed in with nowhere to go, it carries on rather than being asked to
+    # sign in again, unless that is what an app asked for.
+    if authenticated? && (validate_redirect_url(params[:rd]) || !reauthentication_requested?)
       write_session_cookies(Current.session)
-      redirect_to with_forward_auth_token(return_to, Current.session, params[:fa_state]), allow_other_host: true
+      redirect_to signed_in_destination, allow_other_host: true
       return
     end
 
-    # One that isn't signed in keeps the state for the token it will be sent
-    # back with once it is, whichever way it signs in.
-    remember_forward_auth_state(params[:fa_state]) if params[:rd].present?
+    # One that isn't signed in is sent on there once it is, whichever way it
+    # signs in, with a token tied to the state it came with.
+    if params[:rd].present?
+      remember_forward_auth_state(params[:fa_state])
+      remember_destination
+    end
 
     # Extract login_hint from the return URL for pre-filling the email field (OIDC spec)
-    @login_hint = nil
+    @login_hint = Current.session&.user&.email_address
     if session[:return_to_after_authenticating].present?
       begin
         uri = URI.parse(session[:return_to_after_authenticating])
         if uri.query.present?
           query_params = Rack::Utils.parse_query(uri.query)
-          @login_hint = query_params["login_hint"]
+          @login_hint = query_params["login_hint"] || @login_hint
         end
       rescue URI::InvalidURIError
         # Ignore parsing errors
@@ -62,7 +71,7 @@ class SessionsController < ApplicationController
   def create
     email = params[:email_address].to_s
     if SignInThrottle.blocked?(:password, email)
-      redirect_to signin_path, alert: THROTTLED_MESSAGE
+      redirect_to signin_path, alert: SignInThrottle::MESSAGE
       return
     end
 
@@ -70,20 +79,20 @@ class SessionsController < ApplicationController
 
     if user.nil?
       SignInThrottle.record_failure(:password, email)
+      # Whether or not there is such an account, so that the time taken doesn't
+      # tell the two apart
+      audit_failed_sign_in(User.find_by(email_address: email), "wrong password")
       redirect_to signin_path, alert: "Invalid email address or password."
       return
     end
 
     SignInThrottle.clear(:password, email)
 
-    # Store the redirect URL from forward auth if present (after validation)
-    if params[:rd].present?
-      validated_url = validate_redirect_url(params[:rd])
-      session[:return_to_after_authenticating] = validated_url if validated_url
-    end
+    remember_destination
 
     # Check if user is active
     unless user.active?
+      audit_failed_sign_in(user, "the account isn't active")
       if user.pending_invitation?
         redirect_to signin_path, alert: "Please check your email for an invitation to set up your account."
       else
@@ -92,16 +101,19 @@ class SessionsController < ApplicationController
       return
     end
 
+    # The sign-in page hides the password form from someone who must use a
+    # passkey, but hiding it doesn't stop the form being sent.
+    if user.webauthn_required? && user.can_authenticate_with_webauthn?
+      audit_failed_sign_in(user, "the account needs a passkey")
+      redirect_to signin_path(rd: params[:rd].presence), alert: "Your account needs a passkey to sign in."
+      return
+    end
+
     # Check if TOTP is required or enabled
     if user.totp_required? || user.totp_enabled?
       # If TOTP is required but not yet set up, redirect to setup
       if user.totp_required? && !user.totp_enabled?
         begin_required_totp_setup(user)
-        # Preserve the redirect URL through TOTP setup
-        if params[:rd].present?
-          validated_url = validate_redirect_url(params[:rd])
-          session[:totp_redirect_url] = validated_url if validated_url
-        end
         redirect_to new_totp_path, alert: "Your administrator requires two-factor authentication. Please set it up now to continue."
         return
       end
@@ -111,17 +123,12 @@ class SessionsController < ApplicationController
       session[:pending_totp_user_id] = user.id
       session[:pending_totp_started_at] = Time.current.to_i
       session[:pending_remember_me] = remember_me?
-      # Preserve the redirect URL through TOTP verification (after validation)
-      if params[:rd].present?
-        validated_url = validate_redirect_url(params[:rd])
-        session[:totp_redirect_url] = validated_url if validated_url
-      end
       redirect_to totp_verification_path(rd: params[:rd])
       return
     end
 
     # Sign in successful (password only)
-    start_new_session_for user, acr: "1", remember_me: remember_me?
+    start_new_session_for user, with: "a password", acr: "1", remember_me: remember_me?
 
     # Use status: :see_other to ensure browser makes a GET request
     # This prevents Turbo from converting it to a TURBO_STREAM request
@@ -133,10 +140,11 @@ class SessionsController < ApplicationController
     # click or Enter while the browser is still on its way to the app, or a
     # password manager submitting it as well as the user. The pending sign-in
     # is gone by then, so this has to come first, or a signed-in user is told
-    # their session expired. Send the repeat where the first one went.
-    if authenticated?
-      destination = session[:totp_signed_in_to] if pending_fresh?(:totp_signed_in_at)
-      redirect_to destination || root_path, allow_other_host: true
+    # their session expired. Send the repeat where the first one went. (With a
+    # sign-in pending, someone signed in is signing in again, for an app that
+    # asked them to.)
+    if authenticated? && session[:pending_totp_user_id].blank?
+      redirect_to repeated_sign_in_destination, allow_other_host: true
       return
     end
 
@@ -171,7 +179,7 @@ class SessionsController < ApplicationController
       end
 
       if SignInThrottle.blocked?(:totp, user.id)
-        redirect_to totp_verification_path, alert: THROTTLED_MESSAGE
+        redirect_to totp_verification_path, alert: SignInThrottle::MESSAGE
         return
       end
 
@@ -180,33 +188,24 @@ class SessionsController < ApplicationController
       # Try TOTP verification first (password + TOTP = 2FA)
       if user.verify_totp(code)
         SignInThrottle.clear(:totp, user.id)
-        session.delete(:pending_totp_user_id)
-        session.delete(:pending_totp_started_at)
-        # Restore redirect URL if it was preserved
-        if session[:totp_redirect_url].present?
-          session[:return_to_after_authenticating] = session.delete(:totp_redirect_url)
-        end
-        start_new_session_for user, acr: "2", remember_me: remember_me
-        redirect_to totp_destination, notice: "Signed in successfully.", allow_other_host: true
+        remember_destination
+        start_new_session_for user, with: "a password and an authenticator code", acr: "2", remember_me: remember_me
+        redirect_to sign_in_destination, notice: "Signed in successfully.", allow_other_host: true
         return
       end
 
       # Try backup code verification (password + backup code = 2FA)
       if user.verify_backup_code(code)
         SignInThrottle.clear(:totp, user.id)
-        session.delete(:pending_totp_user_id)
-        session.delete(:pending_totp_started_at)
-        # Restore redirect URL if it was preserved
-        if session[:totp_redirect_url].present?
-          session[:return_to_after_authenticating] = session.delete(:totp_redirect_url)
-        end
-        start_new_session_for user, acr: "2", remember_me: remember_me
-        redirect_to totp_destination, notice: "Signed in successfully using backup code.", allow_other_host: true
+        remember_destination
+        start_new_session_for user, with: "a password and a backup code", acr: "2", remember_me: remember_me
+        redirect_to sign_in_destination, notice: "Signed in successfully using backup code.", allow_other_host: true
         return
       end
 
       # Invalid code
       SignInThrottle.record_failure(:totp, user.id)
+      audit_failed_sign_in(user, "wrong code")
       redirect_to totp_verification_path, alert: "Invalid verification code. Please try again."
       nil
     end
@@ -234,6 +233,7 @@ class SessionsController < ApplicationController
   def destroy_other
     session = Current.session.user.sessions.find(params[:id])
     session.destroy
+    audit "signed out another device"
     redirect_to active_sessions_path, notice: "Session revoked successfully."
   end
 
@@ -253,29 +253,36 @@ class SessionsController < ApplicationController
       return
     end
 
+    # A sign-in page left open in another tab, say. There is nothing to prove.
+    if authenticated? && Current.session.user == user && !reauthentication_requested?
+      render json: {signed_in: true, redirect_to: signed_in_destination}
+      return
+    end
+
     # Store user ID in session for verification
     session[:pending_webauthn_user_id] = user.id
     session[:pending_webauthn_started_at] = Time.current.to_i
-    session[:pending_remember_me] = remember_me?
 
-    # Store redirect URL if present
-    if params[:rd].present?
-      validated_url = validate_redirect_url(params[:rd])
-      session[:webauthn_redirect_url] = validated_url if validated_url
+    # The second-factor page has no "remember me" box: the choice was made with
+    # the password, and only holds while that step still counts.
+    if params.key?(:remember_me)
+      session[:pending_remember_me] = remember_me?
+    elsif !password_accepted_for?(user)
+      session.delete(:pending_remember_me)
     end
+
+    # The page says which app it was opened for, and with what state: another
+    # tab may have opened sign-in for a different app since.
+    remember_forward_auth_state(params[:fa_state]) if params[:fa_state].present?
+    remember_destination
 
     begin
       # Generate authentication options
-      # Decode the stored base64url credential IDs before passing to the gem
-      credential_ids = user.webauthn_credentials.pluck(:external_id).map do |encoded_id|
-        Base64.urlsafe_decode64(encoded_id)
-      end
-
       # Ask for a PIN or biometric up front when this sign-in will need one, so
       # the browser prompts for it instead of letting a touch-only ceremony
       # complete and then be rejected by webauthn_verify.
       options = WebAuthn::Credential.options_for_get(
-        allow: credential_ids,
+        allow: user.webauthn_credentials.map(&:credential_id),
         user_verification: passkey_must_verify_user?(user) ? "required" : "preferred"
       )
 
@@ -290,6 +297,13 @@ class SessionsController < ApplicationController
   end
 
   def webauthn_verify
+    # As in verify_totp: an answer sent twice finds the sign-in it belongs to
+    # already finished, which is no reason to say the session has expired.
+    if authenticated? && session[:pending_webauthn_user_id].blank?
+      render json: {success: true, redirect_to: repeated_sign_in_destination}
+      return
+    end
+
     # Get pending user from session
     user_id = session[:pending_webauthn_user_id]
     unless user_id && pending_fresh?(:pending_webauthn_started_at)
@@ -342,12 +356,15 @@ class SessionsController < ApplicationController
         return
       end
 
-      # Verify the assertion
+      # Verify the assertion. The signature counter is checked below, not here:
+      # given the stored one, the gem raises before that check is reached, so
+      # nobody was told about a cloned passkey, and one whose provider has
+      # stopped counting (it reports 0) was refused.
       stored_public_key = Base64.urlsafe_decode64(stored_credential.public_key)
       webauthn_credential.verify(
         challenge,
         public_key: stored_public_key,
-        sign_count: stored_credential.sign_count
+        sign_count: 0
       )
 
       # Clone detection: a non-advancing signature counter signals the credential
@@ -356,6 +373,7 @@ class SessionsController < ApplicationController
       if stored_credential.suspicious_sign_count?(webauthn_credential.sign_count)
         Rails.logger.warn "Suspicious WebAuthn sign count for user #{user.id}, credential #{stored_credential.id} (stored=#{stored_credential.sign_count}, presented=#{webauthn_credential.sign_count})"
         SecurityMailer.suspicious_passkey_used(user, nickname: stored_credential.display_name, **security_event_context).deliver_later
+        audit_failed_sign_in(user, "the passkey may have been copied")
         render json: {error: "Passkey authentication could not be completed. Please contact support."}, status: :unprocessable_entity
         return
       end
@@ -384,27 +402,18 @@ class SessionsController < ApplicationController
         user_verified: user_verified
       )
 
-      # Clean up session. Clear the pending TOTP user too: it marks the password
-      # as checked, and left behind it would let a later touch-only passkey
-      # sign-in in this browser skip the user-verification requirement.
-      session.delete(:pending_webauthn_user_id)
-      session.delete(:pending_webauthn_started_at)
-      session.delete(:pending_totp_user_id)
-      session.delete(:pending_totp_started_at)
-      remember_me = session.delete(:pending_remember_me) || false
-      if session[:webauthn_redirect_url].present?
-        session[:return_to_after_authenticating] = session.delete(:webauthn_redirect_url)
-      end
+      remember_me = session[:pending_remember_me] || false
 
-      start_new_session_for user, acr: acr, remember_me: remember_me
+      start_new_session_for user, with: (password_accepted_for?(user) ? "a password and a passkey" : "a passkey"), acr: acr, remember_me: remember_me
 
       render json: {
         success: true,
-        redirect_to: after_authentication_url,
+        redirect_to: sign_in_destination,
         message: "Signed in successfully with passkey"
       }
     rescue WebAuthn::Error => e
       Rails.logger.error "WebAuthn verification error: #{e.message}"
+      audit_failed_sign_in(user, "the passkey was refused")
       # The exception text carries origin, RP ID and counter detail; log it, but
       # return a fixed string so the client learns nothing about the ceremony.
       render json: {error: "Passkey authentication failed."}, status: :unprocessable_entity
@@ -430,11 +439,39 @@ class SessionsController < ApplicationController
     ActiveModel::Type::Boolean.new.cast(params[:remember_me]) || false
   end
 
-  # Where a completed 2FA step sends the browser, kept for as long as a pending
-  # sign-in so that verify_totp can send a repeat of the form there too.
-  def totp_destination
-    session[:totp_signed_in_at] = Time.current.to_i
-    session[:totp_signed_in_to] = after_authentication_url
+  # Where a completed sign-in sends the browser, kept for as long as a pending
+  # one so that a repeat of its last step can be sent there too.
+  def sign_in_destination
+    session[:signed_in_at] = Time.current.to_i
+    session[:signed_in_to] = after_authentication_url
+  end
+
+  def repeated_sign_in_destination
+    (session[:signed_in_to] if pending_fresh?(:signed_in_at)) || root_url
+  end
+
+  # Where someone already signed in goes from a sign-in page.
+  def signed_in_destination
+    if (return_to = validate_redirect_url(params[:rd]))
+      with_forward_auth_token(return_to, Current.session, params[:fa_state])
+    else
+      after_authentication_url
+    end
+  end
+
+  # Go on to the app the sign-in page was opened for, if it is one Clinch
+  # protects, over anywhere an earlier unfinished sign-in was headed.
+  def remember_destination
+    return_to = validate_redirect_url(params[:rd])
+    session[:return_to_after_authenticating] = return_to if return_to
+  end
+
+  # An out-of-date sign-in form signs nobody in, but there is no harm in
+  # offering a fresh one, where the default is a page that only says no.
+  def refuse_stale_token(error)
+    return super if json_request? || %w[create verify_totp].exclude?(action_name)
+
+    redirect_to signin_path(rd: params[:rd].presence), alert: "That page was out of date. Please sign in again."
   end
 
   # create sets pending_totp_user_id only once the password has been accepted;

@@ -25,7 +25,7 @@ class WebauthnController < ApplicationController
         name: user.email_address,
         display_name: user.name || user.email_address
       },
-      exclude: user.webauthn_credentials.pluck(:external_id),
+      exclude: user.webauthn_credentials.map(&:credential_id),
       authenticator_selection: {
         # CLN-02: require user verification when *enrolling* a key, so every new
         # passkey is two factors on its own. "preferred" is satisfied by a touch
@@ -106,6 +106,7 @@ class WebauthnController < ApplicationController
       )
 
       SecurityMailer.passkey_added(user, nickname: @webauthn_credential.nickname, **security_event_context).deliver_later
+      audit "added passkey", @webauthn_credential
 
       render json: {
         success: true,
@@ -130,6 +131,7 @@ class WebauthnController < ApplicationController
     @webauthn_credential.destroy
 
     SecurityMailer.passkey_removed(user, nickname: nickname, **security_event_context).deliver_later
+    audit "removed passkey", @webauthn_credential
 
     respond_to do |format|
       format.html {
@@ -202,15 +204,5 @@ class WebauthnController < ApplicationController
       format.html { redirect_to profile_path, alert: "Passkey not found" }
       format.json { render json: {error: "Passkey not found"}, status: :not_found }
     end
-  end
-
-  # Helper method to convert Base64 to Base64URL if needed
-  def base64_to_base64url(str)
-    str.tr("+", "-").tr("/", "_").gsub(/=+$/, "")
-  end
-
-  # Helper method to convert Base64URL to Base64 if needed
-  def base64url_to_base64(str)
-    str.tr("-", "+").tr("_", "/") + "=" * (4 - str.length % 4) % 4
   end
 end

@@ -54,7 +54,7 @@ class InvitationFlowTest < ActionDispatch::IntegrationTest
     user.reload
     assert_equal "active", user.status
     assert user.authenticate("SecurePassword123!")
-    assert cookies[:session_id]
+    assert cookies[Authentication::SESSION_COOKIE]
 
     # Step 3: User can now access protected areas
     get root_path
@@ -75,7 +75,7 @@ class InvitationFlowTest < ActionDispatch::IntegrationTest
     # Redirect may include fa_token parameter for first-time authentication
     assert_response :redirect
     assert_match %r{^http://www\.example\.com/}, response.location
-    assert cookies[:session_id]
+    assert cookies[Authentication::SESSION_COOKIE]
   end
 
   test "invitation flow with password validation error" do

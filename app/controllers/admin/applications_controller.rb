@@ -58,7 +58,8 @@ module Admin
           client_secret = @application.generate_new_client_secret!
         end
 
-        log_admin_action("created application", @application, type: @application.app_type)
+        log_admin_action("created application", @application,
+          {"type" => @application.app_type, "domain" => @application.domain_pattern, **membership_changes({}, memberships(@application))}.compact_blank)
         flash[:notice] = "Application created successfully."
         if @application.oidc?
           flash[:client_id] = @application.client_id
@@ -77,6 +78,7 @@ module Admin
     end
 
     def update
+      before = memberships(@application)
       if @application.update(application_params)
         # Handle group assignments
         if params[:application][:group_ids].present?
@@ -86,8 +88,8 @@ module Admin
           @application.allowed_groups = []
         end
 
-        log_admin_action("updated application", @application,
-          type: @application.app_type, domain: @application.domain_pattern, active: @application.active?)
+        icons = %w[icon icon_dark].select { |name| params[:application][name].present? }
+        log_admin_update("updated application", @application, before, icons.to_h { |name| [name, "changed"] })
         redirect_to admin_application_path(@application), notice: "Application updated successfully."
       else
         @available_groups = Group.order(:name)

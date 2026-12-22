@@ -355,7 +355,12 @@ module Api
         params: {rd: allowed_url}
 
       assert_response 302
-      assert_match allowed_url, response.location
+      # The app is where sign-in returns to. The sign-in page itself is Clinch's,
+      # wherever rd points.
+      location = URI(response.location)
+      assert_equal "/signin", location.path
+      assert_equal "localhost", location.host
+      assert_equal "test.example.com", URI(Rack::Utils.parse_query(location.query)["rd"]).host
     end
 
     test "should REJECT redirects to domains without matching ForwardAuthRules (SECURE BEHAVIOR)" do

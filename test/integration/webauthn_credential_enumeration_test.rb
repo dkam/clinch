@@ -95,9 +95,10 @@ class WebauthnCredentialEnumerationTest < ActionDispatch::IntegrationTest
     # Try to delete without authentication
     delete webauthn_credential_path(credential.id), as: :json
 
-    # Should get redirect to signin (require_authentication before_action runs first)
-    assert_response :redirect
-    assert_redirected_to signin_path
+    # A script is told where to sign in, rather than redirected there
+    # (require_authentication before_action runs first)
+    assert_response :unauthorized
+    assert_equal signin_path, response.parsed_body["signin_url"]
 
     # Verify credential still exists
     assert_equal 1, user.webauthn_credentials.count
