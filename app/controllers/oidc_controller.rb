@@ -300,7 +300,7 @@ class OidcController < ApplicationController
       # The coming sign-in is also the fresh one that prompt=login or max_age
       # asks for
       request_reauthentication
-      ask_to_sign_in "Please sign in to continue"
+      ask_to_sign_in
       return
     end
 
@@ -316,7 +316,7 @@ class OidcController < ApplicationController
       # The session they have goes on until another replaces it. Ending it here
       # would let any link with prompt=login in it sign them out of every app.
       request_reauthentication
-      ask_to_sign_in "Please sign in again to continue"
+      ask_to_sign_in
       return
     end
     session.delete(:reauthentication) if reauthenticated?
@@ -1726,9 +1726,11 @@ class OidcController < ApplicationController
     Digest::SHA256.hexdigest(authorize_request_url)
   end
 
-  def ask_to_sign_in(message)
+  # Without a message: being sent to sign in isn't an error, and the page says
+  # so itself to someone who already is.
+  def ask_to_sign_in
     session[:return_to_after_authenticating] = authorize_request_url
-    redirect_to signin_path, alert: message
+    redirect_to signin_path
   end
 
   # Where to pick this request up again after sign-in. Its parameters come in

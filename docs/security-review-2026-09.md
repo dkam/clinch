@@ -430,7 +430,7 @@ directive and returns its old value. The authorize action calls it twice: once
 inside `respond_to?`, which removes the directive, and once to append, which
 returns nil and raises `NoMethodError`. The rescue logs a warning and the page
 ships with no form-action restriction at all. The sign-in page already has the
-correct pattern in `allow_oauth_redirect_in_csp`, and the CSP test suite covers
+correct pattern in `allow_destination_in_csp`, and the CSP test suite covers
 only that page.
 
 **Why it matters.** Form-action is the CSP defence against a form being

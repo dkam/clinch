@@ -70,6 +70,28 @@ class OidcReauthenticationTest < ActionDispatch::IntegrationTest
     end
   end
 
+  test "an app sending someone signed out to sign in isn't shown as an error" do
+    authorize
+    assert_redirected_to signin_path
+    follow_redirect!
+
+    assert_select "[role=alert]", count: 0
+    assert_select "p", text: /sign in again/i, count: 0
+  end
+
+  test "someone signed in is told why they're asked again, and still is on a reload" do
+    sign_in
+    get root_path # shows the notice from signing in, so it isn't left over
+    authorize(prompt: "login")
+    follow_redirect!
+
+    2.times do
+      assert_select "[role=alert]", count: 0
+      assert_select "p", text: "An app has asked you to sign in again."
+      get signin_path
+    end
+  end
+
   test "signing in again with an authenticator code works" do
     @user.enable_totp!
     @user.update!(last_otp_at: nil)

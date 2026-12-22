@@ -56,7 +56,7 @@ class CspTest < ActionDispatch::IntegrationTest
     }
     assert_redirected_to signin_path
 
-    # Following to signin must reach allow_oauth_redirect_in_csp without raising.
+    # Following to signin must reach allow_destination_in_csp without raising.
     # Regression: csp.form_action is a destructive getter, so reading it twice
     # returned nil and `nil << host` raised NoMethodError -> 500.
     follow_redirect!
@@ -66,6 +66,18 @@ class CspTest < ActionDispatch::IntegrationTest
     assert_includes form_action, "'self'", "form-action must keep its default 'self'"
     assert_includes form_action, "https://app.example.com",
       "form-action must include the OAuth client's redirect_uri host"
+  end
+
+  test "signin page allows its form to end at the forward-auth app it was opened for" do
+    Application.create!(name: "CSP Wiki", slug: "csp-wiki", app_type: "forward_auth", domain_pattern: "wiki.example.com", active: true)
+
+    get signin_path(rd: "https://wiki.example.com/page")
+    assert_equal "'self' https://wiki.example.com", directive(response.headers["Content-Security-Policy"], "form-action").delete_prefix("form-action ")
+  end
+
+  test "signin page doesn't allow its form to end at a site Clinch doesn't protect" do
+    get signin_path(rd: "https://elsewhere.example.net/page")
+    assert_equal "'self'", directive(response.headers["Content-Security-Policy"], "form-action").delete_prefix("form-action ")
   end
 
   test "consent page adds the OAuth redirect_uri host to form-action" do
