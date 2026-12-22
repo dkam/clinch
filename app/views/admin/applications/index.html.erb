@@ -34,7 +34,7 @@
     </p>
     <p class="mt-1 text-xs text-gray-600 dark:text-gray-400">
       <% if dcr_on %>
-        Clients can self-register via <span class="font-mono">POST /oauth/register</span> (RFC 7591). New clients get no access until you attach a group. Disable this once your client is connected.
+        Clients can self-register via <span class="font-mono">POST /oauth/register</span> (RFC 7591). New clients get no access, and Clinch doesn't redirect to them, until you attach a group. Disable this once your client is connected.
       <% else %>
         New clients must be created here. Enable briefly to let a client (e.g. an MCP connector) register itself, then disable again.
       <% end %>
