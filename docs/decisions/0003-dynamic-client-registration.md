@@ -34,6 +34,10 @@ Two controls make this safe:
    the consent-phishing path dead-ends until an admin explicitly grants a group. ForwardAuth
    services are gated by the user's session cookie, not client tokens, so DCR doesn't widen
    that surface at all.
+3. **No redirects for a client nobody has approved.** Until an admin grants a group
+   (`Application#approved?`), a registered client's redirect URIs are only what a stranger
+   typed. `/oauth/authorize` shows its errors on the page instead of redirecting with them,
+   and `/logout` ignores its `post_logout_redirect_uri` (RFC 9700 §4.11.2).
 
 ## Implementation notes
 

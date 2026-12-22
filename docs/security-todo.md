@@ -51,6 +51,7 @@ These are policy decisions for self-hosters, not security bugs:
 |------|---------|-------|
 | Forward-auth cookie | One per app host | Set by `/api/verify` on each app's own host and bound to it, so an app can't replay its cookie at another (ADR 0009). The session cookie stays on Clinch's host (CLN-10). Adding a passkey, API key or authenticator, or changing anything in the admin area, needs a password entered in the last 15 minutes |
 | Tokens in emailed links | Kept out of Clinch's logs | They are in the link's path, so a proxy in front of Clinch that logs requests (nginx does by default) writes them down. Until it is used or expires, a password reset link in that log opens the account: leave out `/passwords/`, `/invitations/` and `/email_confirmations/`, or keep the log private |
+| Password change | Ends sessions and apps' sign-ins | Changed, reset by email or set by an admin. API keys keep working, because scripts depend on them; the email about the change says so |
 | CSP policy | Nonce-based | No `unsafe-inline` or `unsafe-eval` |
 | Logout redirect validation | Hinted client only | Must match one of the logging-out client's redirect URIs; query params ignored (CLN-06) |
 | Invitation token lifetime | 24 hours | Add `INVITATION_TOKEN_LIFETIME` ENV for high-security deployments |

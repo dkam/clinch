@@ -149,6 +149,18 @@ class Application < ApplicationRecord
     ActiveModel::Type::Boolean.new.cast(ENV["CLINCH_DCR_ENABLED"])
   end
 
+  def self_registered?
+    parsed_metadata["dynamically_registered"] == true
+  end
+
+  # Whether an administrator stands behind this app. They do for one they made;
+  # for one that registered itself, giving it a group is how they say so. Until
+  # then its redirect URIs are only what a stranger typed, and Clinch must not
+  # send browsers to them.
+  def approved?
+    !self_registered? || allowed_groups.any?
+  end
+
   # Client type checks (for OIDC)
   def public_client?
     client_secret_digest.blank?

@@ -440,21 +440,21 @@ class OidcController < ApplicationController
       return
     end
 
-    # User denied consent
-    if params[:deny].present?
-      redirect_authorize_error(oauth_params["redirect_uri"], "access_denied", state: oauth_params["state"])
-      return
-    end
-
     # Find the application
     client_id = oauth_params["client_id"]
-    application = Application.find_by(client_id: client_id, app_type: "oidc")
+    @application = application = Application.find_by(client_id: client_id, app_type: "oidc")
 
     # Deactivated since the consent page was shown: refuse on-page, without
     # redirecting to its redirect URI (see set_application)
     unless application&.active?
       Rails.logger.error "OAuth: Application is not active: #{application&.name || client_id}"
       render plain: "Invalid request: Application is not active", status: :bad_request
+      return
+    end
+
+    # User denied consent
+    if params[:deny].present?
+      redirect_authorize_error(oauth_params["redirect_uri"], "access_denied", state: oauth_params["state"])
       return
     end
 
@@ -1386,7 +1386,18 @@ class OidcController < ApplicationController
     }
   end
 
+  # Answers the app at its redirect URI (RFC 6749 §4.1.2.1), if it is one an
+  # administrator stands behind. Anyone can register an app while dynamic
+  # registration is on, and could otherwise use a request sure to fail to turn
+  # a link to Clinch into one to a site of their choosing (RFC 9700 §4.11.2).
   def redirect_authorize_error(redirect_uri, error, description: nil, state: nil)
+    unless @application.approved?
+      render plain: "Invalid request: #{[description, "(#{error})"].compact.join(" ")}\n\n" \
+        "Clinch doesn't send you on to this application's site, because it registered itself and no administrator has approved it.",
+        status: :bad_request
+      return
+    end
+
     redirect_to uri_with_query(redirect_uri, error: error, error_description: description, state: state), allow_other_host: true
   end
 
@@ -1560,9 +1571,10 @@ class OidcController < ApplicationController
   # A post-logout redirect has to be one of the logout's own client's
   # registered URIs; with no client identified, there is nowhere to send the
   # user but home. (Clinch has no separate post_logout_redirect_uris, so a
-  # client's redirect URIs serve.)
+  # client's redirect URIs serve.) Nor is there for a client no administrator
+  # stands behind, as in redirect_authorize_error.
   def validate_logout_redirect_uri(uri, client)
-    return nil unless uri.present? && client
+    return nil unless uri.present? && client&.approved?
 
     parsed_uri = URI.parse(uri)
 

@@ -57,6 +57,10 @@ class User < ApplicationRecord
   # still hand the account over, so it has to be asked for again.
   before_save :drop_pending_email_change, if: :will_save_change_to_password_digest?
 
+  # Nor should an app signed in before that stay signed in. API keys are left
+  # alone: scripts depend on them, and the user can see and revoke each one.
+  after_update_commit :end_app_sign_ins, if: :saved_change_to_password_digest?
+
   # Enum - automatically creates scopes (User.active, User.disabled, etc.)
   enum :status, {active: 0, disabled: 1, pending_invitation: 2}
 
@@ -313,6 +317,21 @@ class User < ApplicationRecord
     Group.auto_assign.each { |g| groups << g }
   end
 
+  # Ends what apps hold on this user's behalf, and what is on its way to them,
+  # then tells those that asked to be told. Consent stays, so signing in to one
+  # again doesn't mean approving it again.
+  def end_app_sign_ins
+    now = Time.current
+
+    oidc_access_tokens.where(revoked_at: nil).update_all(revoked_at: now)
+    oidc_refresh_tokens.where(revoked_at: nil).update_all(revoked_at: now)
+    # Not exchanged for tokens yet, but could be for a few minutes more
+    oidc_authorization_codes.where(used: false).delete_all
+    oidc_device_codes.where(status: "approved", redeemed_at: nil).update_all(status: "denied")
+
+    oidc_user_consents.includes(:application).each(&:send_backchannel_logout)
+  end
+
   # Disabling an account is the admin's emergency lever, so it must cut off every
   # credential the account holds — not just browser sessions. OIDC access and
   # refresh tokens are checked against the user at use time (userinfo,
@@ -323,30 +342,14 @@ class User < ApplicationRecord
     return unless saved_change_to_status?
     return if active?
 
-    now = Time.current
-
     sessions.destroy_all
-    oidc_user_consents.includes(:application).each(&:send_backchannel_logout)
-    oidc_access_tokens.where(revoked_at: nil).update_all(revoked_at: now)
-    oidc_refresh_tokens.where(revoked_at: nil).update_all(revoked_at: now)
+    end_app_sign_ins
     live_keys = api_keys.where(revoked_at: nil).to_a
-    api_keys.where(id: live_keys.map(&:id)).update_all(revoked_at: now)
+    api_keys.where(id: live_keys.map(&:id)).update_all(revoked_at: Time.current)
     live_keys.each do |key|
       key.event_context = {actor: Current.user}
       key.record_event!("revoked", {"reason" => "account_deactivated"})
     end
-
-    # Pending grants have not been exchanged for tokens yet; delete them so a
-    # code issued moments before deactivation cannot still be redeemed.
-    oidc_authorization_codes.where(used: false).delete_all
-
-    # Device codes are deliberately not touched here. A *pending* code has no
-    # user_id yet (OidcDeviceCode: `belongs_to :user, optional: true`), so it is
-    # not reachable through this association at all; an *approved* one is, but
-    # deleting it would only duplicate the check the device grant already makes
-    # at redemption — oidc_controller#device_code_grant re-runs
-    # `application.user_allowed?(user)`, which covers user.active?, so a code
-    # approved before deactivation cannot be exchanged for tokens afterwards.
   end
 
   def unconfirmed_email_is_usable
