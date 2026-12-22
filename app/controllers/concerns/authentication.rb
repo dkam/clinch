@@ -104,22 +104,26 @@ module Authentication
     session.delete(:return_to_after_authenticating) || root_url
   end
 
-  # When a sign-in form will eventually redirect through /oauth/authorize to an
-  # external client, Safari enforces CSP form-action against every hop in the
-  # redirect chain. With the default form-action 'self', the final cross-origin
-  # hop to the OAuth client's redirect_uri gets blocked. Add the redirect_uri
-  # host to form-action so the chain completes.
-  def allow_oauth_redirect_in_csp
+  # Browsers enforce CSP form-action against every hop in a form's redirect
+  # chain. With the default form-action 'self', a sign-in form that ends at an
+  # app gets blocked on its last one, and the page just sits there. So add where
+  # this sign-in is headed: an OAuth client's redirect_uri, by way of
+  # /oauth/authorize, or an app behind forward auth, which was checked against
+  # the apps Clinch protects before it was stored.
+  #
+  # The browser goes by the policy of the page it last loaded in full, and a
+  # page Turbo swaps in doesn't change it. So forms that lead to a page calling
+  # this one go without Turbo.
+  def allow_destination_in_csp
     stored = session[:return_to_after_authenticating]
     return if stored.blank?
 
     uri = URI.parse(stored)
-    return unless uri.path&.start_with?("/oauth/")
-
-    redirect_uri = Rack::Utils.parse_query(uri.query.to_s)["redirect_uri"]
-    return if redirect_uri.blank?
-
-    allow_form_action_for_redirect_uri(redirect_uri)
+    if form_action_origin(uri) != request.base_url
+      allow_form_action_for_redirect_uri(stored)
+    elsif uri.path&.start_with?("/oauth/")
+      allow_form_action_for_redirect_uri(Rack::Utils.parse_query(uri.query.to_s)["redirect_uri"])
+    end
   rescue URI::InvalidURIError
     nil
   end

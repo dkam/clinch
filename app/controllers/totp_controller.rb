@@ -72,6 +72,7 @@ class TotpController < ApplicationController
       session.delete(:temp_backup_codes) # Clear after use
 
       @auto_signin_pending = @forced_setup
+      allow_destination_in_csp if @auto_signin_pending
     else
       # This will be shown after password verification for existing users
       # Since we can't display BCrypt hashes, redirect to regenerate

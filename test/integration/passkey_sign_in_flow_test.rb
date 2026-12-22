@@ -82,6 +82,7 @@ class PasskeySignInFlowTest < ActionDispatch::IntegrationTest
     passkey_sign_in
     old = @user.sessions.sole
 
+    travel 10.minutes # any sooner and it's taken for a second click
     post signin_path, params: {email_address: @user.email_address, password: "password123"}
 
     assert_not Session.exists?(old.id)

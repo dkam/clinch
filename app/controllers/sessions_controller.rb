@@ -60,7 +60,7 @@ class SessionsController < ApplicationController
       end
     end
 
-    allow_oauth_redirect_in_csp
+    allow_destination_in_csp
 
     respond_to do |format|
       format.html # render HTML login page
@@ -127,12 +127,16 @@ class SessionsController < ApplicationController
       return
     end
 
+    # A second click while the app the first one went to is still loading
+    if just_signed_in?(user)
+      redirect_to repeated_sign_in_destination, allow_other_host: true, status: :see_other
+      return
+    end
+
     # Sign in successful (password only)
     start_new_session_for user, with: "a password", acr: "1", remember_me: remember_me?
 
-    # Use status: :see_other to ensure browser makes a GET request
-    # This prevents Turbo from converting it to a TURBO_STREAM request
-    redirect_to after_authentication_url, notice: "Signed in successfully.", allow_other_host: true, status: :see_other
+    redirect_to sign_in_destination, notice: "Signed in successfully.", allow_other_host: true, status: :see_other
   end
 
   def verify_totp
@@ -214,7 +218,7 @@ class SessionsController < ApplicationController
     @user_has_webauthn = user&.can_authenticate_with_webauthn?
     @pending_email = user&.email_address
 
-    allow_oauth_redirect_in_csp
+    allow_destination_in_csp
 
     # Just render the form
   end
@@ -444,6 +448,13 @@ class SessionsController < ApplicationController
   def sign_in_destination
     session[:signed_in_at] = Time.current.to_i
     session[:signed_in_to] = after_authentication_url
+  end
+
+  # Whether this browser signed in as them moments ago, and nothing has asked
+  # it to sign in again since.
+  def just_signed_in?(user)
+    authenticated? && Current.session.user == user &&
+      session[:return_to_after_authenticating].blank? && pending_fresh?(:signed_in_at)
   end
 
   def repeated_sign_in_destination
