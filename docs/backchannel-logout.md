@@ -19,6 +19,7 @@ Backchannel logout notifications are sent when:
 5. **User clicks "Revoke All App Access"** - All connected applications receive backchannel logout notifications, all tokens are revoked, then all OAuth consents are permanently destroyed
 6. **An admin disables or deletes the user** - Every application the user had consented to is notified
 7. **An admin deletes an application** - That application is notified for each of its users
+8. **The user's password changes**, whether they change it, reset it by email or an admin sets it - Every application the user had consented to is notified and all its tokens are revoked, but OAuth consent is preserved (user can sign back in without re-authorizing). JWT access tokens an app checks for itself stay valid until they expire
 
 ### The Logout Flow
 

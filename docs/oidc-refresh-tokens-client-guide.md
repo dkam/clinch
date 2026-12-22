@@ -223,7 +223,7 @@ HTTP/1.1 200 OK
 ```
 **Action:** Redirect user to /oauth/authorize for re-authentication
 
-#### 2. Refresh Token Revoked (Reuse Detected!)
+#### 2. Refresh Token Revoked
 ```json
 {
   "error": "invalid_grant",
@@ -231,10 +231,9 @@ HTTP/1.1 200 OK
 }
 ```
 **Action:**
-- This indicates a **security issue** (possible token theft)
-- All tokens in the same family are revoked
 - Redirect user to /oauth/authorize
-- Consider alerting the user about suspicious activity
+- Usually the user ended the sign-in: they changed their password, signed out of your app in Clinch or revoked its access
+- If your app had already exchanged this token for a new one, someone may be reusing a stolen copy. Clinch revokes all tokens in the same family, and you may want to alert the user
 
 #### 3. Invalid Client Credentials
 ```json
