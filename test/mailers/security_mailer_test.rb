@@ -25,6 +25,13 @@ class SecurityMailerTest < ActionMailer::TestCase
     assert_bodies_contain email, "TestBrowser"
   end
 
+  test "password_changed names the passkeys that still work" do
+    @user.webauthn_credentials.create!(external_id: "abc", public_key: "x", sign_count: 0,
+      nickname: "Unfamiliar phone", authenticator_type: "platform")
+
+    assert_bodies_contain SecurityMailer.password_changed(@user, **CONTEXT), "Unfamiliar phone"
+  end
+
   test "totp_disabled describes the change" do
     email = SecurityMailer.totp_disabled(@user, **CONTEXT)
 

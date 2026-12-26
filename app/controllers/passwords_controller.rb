@@ -17,10 +17,20 @@ class PasswordsController < ApplicationController
   end
 
   def edit
+    @passkeys = removable_passkeys.order(:created_at)
+    @api_keys = @user.api_keys.active.includes(:application).order(:created_at)
   end
 
   def update
+    # has_secure_password ignores an empty password, and would report success
+    # with the old one still in place.
+    if params[:password].blank?
+      redirect_to edit_password_path(params[:token]), alert: "Enter a new password."
+      return
+    end
+
     if @user.update(params.permit(:password, :password_confirmation))
+      remove_chosen_credentials
       SecurityMailer.password_changed(@user, **security_event_context).deliver_later
       audit "reset their password", actor: @user
       @user.sessions.destroy_all
@@ -31,6 +41,32 @@ class PasswordsController < ApplicationController
   end
 
   private
+
+  # Whoever knew the old password could have added a passkey or an API key, and
+  # neither depends on the password. The form lists them, to remove any that
+  # the user doesn't recognise.
+  def remove_chosen_credentials
+    context = security_event_context
+
+    removable_passkeys.where(id: Array(params[:remove_passkey_ids])).each do |passkey|
+      passkey.destroy!
+      SecurityMailer.passkey_removed(@user, nickname: passkey.nickname, **context).deliver_later
+      audit "removed passkey", passkey, actor: @user
+    end
+
+    @user.api_keys.active.where(id: Array(params[:revoke_api_key_ids])).each do |key|
+      key.event_context = {actor: @user, ip: request.remote_ip, user_agent: request.user_agent}
+      key.revoke!
+      SecurityMailer.api_key_revoked(@user, name: key.name, **context).deliver_later
+      audit "revoked API key", key, actor: @user
+    end
+  end
+
+  # Someone who must sign in with a passkey can't be let off by whoever reads
+  # their email: without one, the new password alone would do.
+  def removable_passkeys
+    @user.webauthn_required? ? @user.webauthn_credentials.none : @user.webauthn_credentials
+  end
 
   def set_user_by_token
     @user = User.find_by_token_for(:password_reset, params[:token])
