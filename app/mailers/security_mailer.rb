@@ -3,6 +3,8 @@ class SecurityMailer < ApplicationMailer
 
   def password_changed(user, ip:, user_agent:, occurred_at:)
     assign_context(user, ip, user_agent, occurred_at)
+    @passkeys = user.webauthn_credentials.order(:created_at)
+    @api_keys = user.api_keys.active.order(:created_at)
     mail subject: "#{SUBJECT_PREFIX}Your password was changed", to: user.email_address
   end
 

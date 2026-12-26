@@ -17,7 +17,8 @@ narrative version.
 
 **If your app sits behind forward auth** rather than validating tokens itself,
 skip the server side below: turn on *Accept OAuth access tokens* on its
-forward-auth application and have the CLI request `resource=<the app's origin>`.
+forward-auth application, list the app's origin under *Allowed Resources* on the
+CLI's own application, and have the CLI request `resource=<the app's origin>`.
 Clinch checks the token at `/api/verify` and sends the usual identity headers.
 See [ADR 0008](decisions/0008-forward-auth-access-tokens.md).
 
@@ -218,7 +219,9 @@ disclose an identity.
 What it does on `login`:
 
 1. **Dynamic Client Registration (RFC 7591)** — registers itself with clinch on first
-   run. No pre-shared client secret to distribute.
+   run. No pre-shared client secret to distribute. The new client can do nothing until
+   an admin gives it a group and lists your app under its *Allowed Resources*; until
+   then clinch answers `invalid_target`.
 2. **Device authorization** with a PKCE challenge and `resource=`. A DCR-registered
    CLI is a *public* client, and clinch requires the `code_challenge` on the
    device-authorization request itself for those — not just at the token step —
@@ -257,6 +260,7 @@ regular use never logs in again. If yours does lapse too often, raise
 - [ ] **jwt only:** JWKS cached, and refetched on an unknown `kid`
 - [ ] **jwt only:** `typ`, `iss`, `aud` and `exp` all checked, not just the signature
 - [ ] **jwt only:** `access_token_ttl` set short — it is the revocation window
+- [ ] your app's origin is listed under *Allowed Resources* on the CLI's `Application`
 - [ ] CLI's `resource:` string is byte-identical to the server's
 - [ ] CLI requests `email`, `groups`, `offline_access`
 - [ ] a clinch group exists for API users, and your allow-list checks it

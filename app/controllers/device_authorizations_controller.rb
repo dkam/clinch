@@ -50,6 +50,13 @@ class DeviceAuthorizationsController < ApplicationController
       return render :result
     end
 
+    # An administrator may have taken the resource off the application's list
+    # since the code was made.
+    if @device_code.resource.present? && !@application.may_request_resource?(@device_code.resource)
+      @state = :not_allowed
+      return render :result
+    end
+
     # Enforce the same group-based access control as the OIDC authorize flow.
     unless @application.user_allowed?(Current.user)
       @state = :not_allowed
@@ -91,6 +98,7 @@ class DeviceAuthorizationsController < ApplicationController
       user: user,
       application: device_code.application,
       scopes: granted_scopes(device_code),
+      resource: device_code.resource,
       merge: true
     )
   end

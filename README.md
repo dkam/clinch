@@ -543,7 +543,14 @@ cp backup-YYYYMMDD.sqlite3 storage/production.sqlite3
 
 # Restore uploads
 tar -xzf uploads-backup-YYYYMMDD.tar.gz -C storage/
+
+# Sign everyone out (see below)
+sqlite3 storage/production.sqlite3 "DELETE FROM sessions;"
 ```
+
+A backup holds the sessions that were live when it was made, so restoring one
+also brings back any that have been signed out since. Deleting them means
+everyone signs in again, and nothing else is lost.
 
 **Docker Volume Backup:**
 

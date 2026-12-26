@@ -155,4 +155,24 @@ class ApplicationTest < ActiveSupport::TestCase
       assert_empty app.errors[:domain_pattern], "expected #{pattern.inspect} to be accepted"
     end
   end
+
+  test "a client may request the resources listed for it, however they are written, and no others" do
+    app = Application.new(allowed_resources: "https://tuber.example.com/\r\nhttps://api.example.com/v1")
+
+    assert app.may_request_resource?("https://tuber.example.com")
+    assert app.may_request_resource?("https://Tuber.example.com:443")
+    assert app.may_request_resource?("https://api.example.com/v1")
+
+    assert_not app.may_request_resource?("http://tuber.example.com")
+    assert_not app.may_request_resource?("https://tuber.example.com:8443")
+    assert_not app.may_request_resource?("https://api.example.com")
+    assert_not app.may_request_resource?("https://tuber.example.com.evil.example")
+    assert_not Application.new.may_request_resource?("https://tuber.example.com")
+  end
+
+  test "allowed resources must be full addresses" do
+    app = Application.new(allowed_resources: "tuber.example.com")
+    app.validate
+    assert app.errors[:allowed_resources].any?
+  end
 end

@@ -70,8 +70,7 @@ module Authentication
   end
 
   def find_session_by_cookie
-    session_id = cookies.signed[Authentication.session_cookie_name]
-    Session.active.for_active_user.find_by(id: session_id) if session_id
+    Session.active.for_active_user.find_by_cookie_token(cookies.signed[Authentication.session_cookie_name])
   end
 
   # Signing in returns to the page that was asked for. Anything but a GET can't
@@ -222,7 +221,7 @@ module Authentication
     # shared devices. The server Session#expires_at still enforces the
     # 24h / 30d window regardless.
     (session.remember_me ? cookies.signed.permanent : cookies.signed)[Authentication.session_cookie_name] =
-      {value: session.id, httponly: true, same_site: :lax, secure: secure_cookies?, path: "/"}
+      {value: session.token, httponly: true, same_site: :lax, secure: secure_cookies?, path: "/"}
     delete_cookies_of_earlier_versions
   end
 

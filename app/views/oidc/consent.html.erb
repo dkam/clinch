@@ -21,6 +21,13 @@
       <%= render "shared/scope_list", scopes: @scopes %>
     </div>
 
+    <% if @resource.present? %>
+      <div class="rounded-md bg-amber-50 dark:bg-amber-900/30 p-4 mb-6 text-sm text-amber-800 dark:text-amber-200">
+        <p>It will act as you at:</p>
+        <p class="mt-1 font-mono text-xs break-all"><%= @resource %></p>
+      </div>
+    <% end %>
+
     <div class="rounded-md bg-blue-50 dark:bg-blue-900/30 p-4 mb-6">
       <div class="flex">
         <svg class="h-5 w-5 text-blue-400 mr-3 flex-shrink-0" viewBox="0 0 20 20" fill="currentColor">

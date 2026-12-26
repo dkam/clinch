@@ -1,6 +1,11 @@
 class Session < ApplicationRecord
   belongs_to :user
 
+  # What cookies name the session by. Not its id: ids are used again after a
+  # database is restored from a backup, and an old cookie would then open
+  # whoever's session had been given the number since.
+  has_secure_token :token, length: 43
+
   before_create :set_expiry
   before_save :update_activity
 
@@ -10,6 +15,12 @@ class Session < ApplicationRecord
   # Sessions whose owning user is currently active. Used at request time so a
   # disabled account cannot continue to authenticate with an existing session.
   scope :for_active_user, -> { joins(:user).where(users: {status: User.statuses[:active]}) }
+
+  # The session a cookie names. A cookie from before tokens holds a number,
+  # which must not be compared with one.
+  def self.find_by_cookie_token(token)
+    find_by(token: token) if token.is_a?(String) && token.present?
+  end
 
   def expired?
     expires_at.present? && expires_at <= Time.current

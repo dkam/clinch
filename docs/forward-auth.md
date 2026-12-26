@@ -26,7 +26,7 @@ Clinch's session cookie (`clinch_session_id`, `__Host-clinch_session_id` over HT
 
 ```ruby
 cookies.signed["__Host-clinch_app_session"] = {
-  value: {"session_id" => session.id, "host" => "metube.example.com"},
+  value: {"session_token" => session.token, "host" => "metube.example.com"},
   httponly: true,
   same_site: :lax,
   secure: true,

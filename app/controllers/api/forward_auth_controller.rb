@@ -16,18 +16,18 @@ module Api
 
       # A browser arriving from sign-in carries a one-time token, exchanged
       # below for this host's cookie. Any other has the cookie, or nothing.
-      token_session_id = redeem_forward_auth_token
-      session_id = token_session_id || app_cookie_session_id
+      token_session = redeem_forward_auth_token
+      session_token = token_session&.token || app_cookie_session_token
 
-      unless session_id
+      unless session_token
         return render_unauthorized("No session cookie")
       end
 
-      # A session that has ended isn't counted as a failed attempt. Its id came
+      # A session that has ended isn't counted as a failed attempt. Its token came
       # from a cookie Clinch signed, or a token Clinch issued, so it can't have
       # been guessed; and each app keeps its cookie after sign-out until it is
       # next presented, often by many requests at once.
-      session = Session.includes(user: :groups).find_by(id: session_id)
+      session = Session.includes(user: :groups).find_by_cookie_token(session_token)
       unless session
         delete_app_cookie
         return render_unauthorized("Invalid session")
@@ -83,7 +83,7 @@ module Api
       # so a user can't collect one for an app they may not use. The browser
       # is sent on to the same URL without the token, taking the cookie: the
       # proxy hands a redirect back to the browser whole, headers and all.
-      if token_session_id
+      if token_session
         write_app_cookie(session, forwarded_host)
         Rails.logger.info "ForwardAuth: one-time token exchanged for #{forwarded_host}'s cookie for user #{user.email_address}"
         if (location = url_without_forward_auth_token)
@@ -419,7 +419,7 @@ module Api
 
       Rails.cache.delete("forward_auth_token:#{token}")
       cookies.delete(forward_auth_state_cookie_name, path: "/", secure: secure_cookies?)
-      cached[:session_id]
+      session
     end
 
     # The state for a browser being sent to sign in from this host: the one
@@ -437,14 +437,14 @@ module Api
 
     # The session named by this host's cookie, if the cookie was issued for
     # this host. One copied from another app names that app's host instead.
-    def app_cookie_session_id
+    def app_cookie_session_token
       value = cookies.signed[forward_auth_app_cookie_name]
       return nil unless value.is_a?(Hash)
 
       host = forward_auth_host(forwarded_host_header)
       return nil unless host && value["host"] == host
 
-      value["session_id"]
+      value["session_token"]
     end
 
     # Set on the app's own host, with no Domain, so the browser sends it to
@@ -452,7 +452,7 @@ module Api
     # host; and as long-lived as the session, which still has the last word.
     def write_app_cookie(session, host)
       options = {
-        value: {"session_id" => session.id, "host" => forward_auth_host(host)},
+        value: {"session_token" => session.token, "host" => forward_auth_host(host)},
         httponly: true, same_site: :lax, secure: secure_cookies?, path: "/"
       }
       options[:expires] = session.expires_at if session.remember_me

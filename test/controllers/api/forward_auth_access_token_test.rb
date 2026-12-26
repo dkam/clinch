@@ -19,7 +19,7 @@ module Api
 
       # The CLI's OIDC client: what the token is issued to.
       @cli = Application.create!(name: "Tuber CLI", slug: "tuber-cli", app_type: "oidc",
-        is_public_client: true, active: true)
+        is_public_client: true, active: true, allowed_resources: "https://#{HOST}")
       @cli.allowed_groups << @group
 
       # The forward-auth application the token is used against.

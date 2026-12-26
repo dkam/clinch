@@ -135,7 +135,7 @@ module Admin
 
     def application_params
       permitted = params.require(:application).permit(
-        :name, :slug, :app_type, :active, :redirect_uris, :description, :metadata,
+        :name, :slug, :app_type, :active, :redirect_uris, :allowed_resources, :description, :metadata,
         :domain_pattern, :landing_url, :access_token_ttl, :refresh_token_ttl, :id_token_ttl,
         :access_token_format,
         :icon, :icon_dark, :backchannel_logout_uri, :is_public_client, :require_pkce, :skip_consent,

@@ -32,7 +32,7 @@ Clinch's own parent domain.
    app's do, whatever their path. The proxy returns a non-2xx
    response to the browser whole, `Set-Cookie` included. This was tested with
    Caddy 2.11 and Traefik 3.8.
-3. **The cookie names its host.** Its signed value is the session id and the
+3. **The cookie names its host.** Its signed value is the session's token and the
    host (lower case, without the port). `/api/verify` refuses it at any other
    host. An app that copies its cookie gains nothing it didn't have, because
    the cookie was already being sent to it.

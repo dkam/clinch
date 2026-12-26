@@ -3,7 +3,7 @@ module SessionTestHelper
     Current.session = user.sessions.create!
 
     ActionDispatch::TestRequest.create.cookie_jar.tap do |cookie_jar|
-      cookie_jar.signed[cookie] = Current.session.id
+      cookie_jar.signed[cookie] = Current.session.token
       cookies[cookie.to_s] = cookie_jar[cookie]
     end
   end
@@ -25,7 +25,7 @@ module SessionTestHelper
     bound = host.to_s.downcase.sub(/:\d+\z/, "")
 
     ActionDispatch::TestRequest.create.cookie_jar.tap do |cookie_jar|
-      cookie_jar.signed[name] = {value: {"session_id" => session.id, "host" => bound}}
+      cookie_jar.signed[name] = {value: {"session_token" => session.token, "host" => bound}}
       cookies[name] = cookie_jar[name]
     end
   end

@@ -84,6 +84,8 @@ class Application < ApplicationRecord
   validate :backchannel_logout_uri_must_be_https_in_production, if: -> { backchannel_logout_uri.present? }
   validate :backchannel_logout_uri_not_internal, if: -> { backchannel_logout_uri.present? }
 
+  validate :allowed_resources_are_absolute_uris, if: -> { allowed_resources.present? }
+
   # Icon validation using ActiveStorage validators
   validate :icon_validation
 
@@ -147,6 +149,14 @@ class Application < ApplicationRecord
     stored = Setting.boolean(DCR_SETTING_KEY)
     return stored unless stored.nil?
     ActiveModel::Type::Boolean.new.cast(ENV["CLINCH_DCR_ENABLED"])
+  end
+
+  # RFC 8707 §2: a resource is an absolute URI with no fragment.
+  def self.resource_uri?(value)
+    uri = URI.parse(value)
+    uri.absolute? && uri.fragment.nil?
+  rescue URI::InvalidURIError
+    false
   end
 
   def self_registered?
@@ -217,6 +227,18 @@ class Application < ApplicationRecord
 
   def serves_resource?(uri)
     parsed_resource_identifiers.include?(uri)
+  end
+
+  # The resources (RFC 8707) this client may ask for tokens for. Without a list
+  # any client could name any resource, and get a token for its user that opens
+  # an application it has nothing to do with.
+  def parsed_allowed_resources
+    allowed_resources.to_s.split
+  end
+
+  # A service that is also a client may ask for tokens for itself.
+  def may_request_resource?(uri)
+    (parsed_allowed_resources + parsed_resource_identifiers).any? { |allowed| same_resource?(allowed, uri) }
   end
 
   def parsed_metadata
@@ -373,6 +395,24 @@ class Application < ApplicationRecord
   end
 
   private
+
+  # https://App.example.com:443/ and https://app.example.com are one resource
+  def same_resource?(one, other)
+    one == other || normalized_resource(one) == normalized_resource(other)
+  rescue URI::Error
+    false
+  end
+
+  def normalized_resource(uri)
+    uri = URI.parse(uri).normalize
+    uri.port = nil if uri.port == uri.default_port
+    uri.to_s.chomp("/")
+  end
+
+  def allowed_resources_are_absolute_uris
+    bad = parsed_allowed_resources.reject { |uri| self.class.resource_uri?(uri) }
+    errors.add(:allowed_resources, "must be full addresses without a #fragment: #{bad.join(", ")}") if bad.any?
+  end
 
   def bust_forward_auth_cache
     Rails.application.config.forward_auth_cache&.delete("fa_apps")

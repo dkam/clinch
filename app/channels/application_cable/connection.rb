@@ -12,7 +12,7 @@ module ApplicationCable
     # an expired session, or one whose user has since been disabled, must not
     # establish a cable connection either.
     def set_current_user
-      if (session = Session.active.for_active_user.find_by(id: cookies.signed[Authentication.session_cookie_name]))
+      if (session = Session.active.for_active_user.find_by_cookie_token(cookies.signed[Authentication.session_cookie_name]))
         self.current_user = session.user
       end
     end

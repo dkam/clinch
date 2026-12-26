@@ -50,9 +50,11 @@ which it can do nothing with.
 
 ## Why opt-in
 
-Resource indicators are pass-through ([0004](0004-resource-indicators.md)): any
-OIDC client a user has approved can ask for a token for any resource, without
-the user seeing that resource. If every forward-auth application accepted
+When this was decided, resource indicators were pass-through: any OIDC client a
+user had approved could ask for a token for any resource, without the user
+seeing that resource. Each client now has a list of the resources it may name,
+and the user is told ([0004](0004-resource-indicators.md)), but a second check,
+on the application's side, is still worth having. If every forward-auth application accepted
 tokens, a client compromised or written carelessly could reach all of them as
 that user. Opt-in confines that to the applications an admin chose, the ones
 built to be reached from a terminal.
