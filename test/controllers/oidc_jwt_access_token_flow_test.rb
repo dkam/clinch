@@ -15,7 +15,7 @@ class OidcJwtAccessTokenFlowTest < ActionDispatch::IntegrationTest
 
     @web = Application.create!(name: "JWT Web", slug: "jwt-web", app_type: "oidc",
       is_public_client: true, active: true, skip_consent: true,
-      access_token_format: "jwt",
+      access_token_format: "jwt", allowed_resources: RESOURCE,
       redirect_uris: ["https://app.example.com/cb"].to_json)
     @web.allowed_groups << @group
   end

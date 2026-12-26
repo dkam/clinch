@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_27_000001) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_27_000002) do
   create_table "active_storage_attachments", force: :cascade do |t|
     t.bigint "blob_id", null: false
     t.datetime "created_at", null: false
@@ -124,6 +124,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_27_000001) do
     t.boolean "skip_consent", default: false, null: false
     t.string "slug", null: false
     t.datetime "updated_at", null: false
+    t.text "allowed_resources"
     t.index ["active"], name: "index_applications_on_active"
     t.index ["client_id"], name: "index_applications_on_client_id", unique: true
     t.index ["domain_pattern"], name: "index_applications_on_domain_pattern", unique: true, where: "domain_pattern IS NOT NULL"
@@ -289,6 +290,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_27_000001) do
     t.string "sid"
     t.datetime "updated_at", null: false
     t.integer "user_id", null: false
+    t.text "resources_granted"
     t.index ["application_id"], name: "index_oidc_user_consents_on_application_id"
     t.index ["granted_at"], name: "index_oidc_user_consents_on_granted_at"
     t.index ["sid"], name: "index_oidc_user_consents_on_sid"

@@ -14,6 +14,8 @@ class OidcController < ApplicationController
   # How long a consent page can sit before it is answered.
   CONSENT_REQUEST_LIFETIME = 1.hour
 
+  RESOURCE_NOT_ALLOWED = "this application may not request tokens for that resource; an administrator can allow it in Clinch".freeze
+
   # Discovery and JWKS endpoints are public
   # authorize is also unauthenticated to handle prompt=none and prompt=login specially
   allow_unauthenticated_access only: [:discovery, :jwks, :token, :revoke, :introspect, :userinfo, :logout, :confirm_logout, :authorize, :device_authorization]
@@ -155,6 +157,10 @@ class OidcController < ApplicationController
       render json: {error: "invalid_target", error_description: "resource must be an absolute URI without a fragment"}, status: :bad_request
       return
     end
+    if resource && !application.may_request_resource?(resource)
+      render json: {error: "invalid_target", error_description: RESOURCE_NOT_ALLOWED}, status: :bad_request
+      return
+    end
 
     device_code = OidcDeviceCode.create!(
       application: application,
@@ -219,6 +225,13 @@ class OidcController < ApplicationController
     # otherwise the request is rejected with error=invalid_target.
     if resource.present? && !valid_resource_indicator?(resource)
       redirect_authorize_error(redirect_uri, "invalid_target", description: "resource must be an absolute URI without a fragment", state: state)
+      return
+    end
+
+    # Nor may a client ask for a token for a service it has no business with:
+    # that is an administrator's to say (Application#may_request_resource?).
+    if resource.present? && !@application.may_request_resource?(resource)
+      redirect_authorize_error(redirect_uri, "invalid_target", description: RESOURCE_NOT_ALLOWED, state: state)
       return
     end
 
@@ -347,6 +360,7 @@ class OidcController < ApplicationController
       consent = OidcUserConsent.find_or_initialize_by(user: user, application: @application)
       consent.scopes_granted = requested_scopes.join(" ")
       consent.claims_requests = parsed_claims || {}
+      consent.add_resource(resource)
       consent.granted_at = Time.current
       consent.save!
 
@@ -371,9 +385,10 @@ class OidcController < ApplicationController
       return
     end
 
-    # Check if user has already granted consent for these scopes
+    # Check if user has already granted consent for these scopes, and has been
+    # told of the resource, if there is one
     existing_consent = user.has_oidc_consent?(@application, requested_scopes)
-    if existing_consent && claims_match_consent?(parsed_claims, existing_consent) && !prompts.include?("consent")
+    if existing_consent&.covers_resource?(resource) && claims_match_consent?(parsed_claims, existing_consent) && !prompts.include?("consent")
       # User has already consented, generate authorization code directly
       auth_code = OidcAuthorizationCode.create!(
         application: @application,
@@ -422,6 +437,7 @@ class OidcController < ApplicationController
     # Render consent page with dynamic CSP for OAuth redirect
     @redirect_uri = redirect_uri
     @scopes = requested_scopes
+    @resource = resource.presence
 
     # Add the redirect URI to CSP form-action for this specific request.
     # This allows the OAuth redirect to work while maintaining security:
@@ -472,6 +488,7 @@ class OidcController < ApplicationController
     consent = OidcUserConsent.find_or_initialize_by(user: user, application: application)
     consent.scopes_granted = requested_scopes.join(" ")
     consent.claims_requests = parsed_claims
+    consent.add_resource(oauth_params["resource"])
     consent.granted_at = Time.current
     consent.save!
 
@@ -864,6 +881,13 @@ class OidcController < ApplicationController
     # before rotation so a denied refresh has no side effects.
     unless user && application.user_allowed?(user)
       render json: {error: "access_denied", error_description: "User is no longer permitted to access this application"}, status: :bad_request
+      return
+    end
+
+    # Nor may a client go on renewing a token for a resource an administrator
+    # has since taken off its list.
+    if refresh_token_record.resource.present? && !application.may_request_resource?(refresh_token_record.resource)
+      render json: {error: "invalid_target", error_description: RESOURCE_NOT_ALLOWED}, status: :bad_request
       return
     end
 
@@ -1546,14 +1570,10 @@ class OidcController < ApplicationController
   end
 
   # RFC 8707 §2: a resource indicator must be an absolute URI and MUST NOT
-  # include a fragment component. We validate syntax only (pass-through) — the
-  # resource server enforces the audience when it introspects the token.
+  # include a fragment component. Which ones a client may name is up to
+  # Application#may_request_resource?.
   def valid_resource_indicator?(value)
-    return false if value.blank?
-    uri = URI.parse(value)
-    uri.absolute? && uri.fragment.nil?
-  rescue URI::InvalidURIError
-    false
+    value.present? && Application.resource_uri?(value)
   end
 
   def extract_client_credentials

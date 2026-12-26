@@ -2,8 +2,8 @@ require "test_helper"
 
 # RFC 8707 Resource Indicators: a client names the target resource server via the
 # `resource` parameter; clinch binds it to the token as `aud` and reports it at
-# introspection. Validation is syntax-only (pass-through) — the resource server
-# enforces the audience.
+# introspection. A client may only name the resources an administrator has
+# listed for it, and the user is told which.
 class OidcResourceIndicatorsTest < ActionDispatch::IntegrationTest
   DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code".freeze
   RESOURCE = "https://c2a2.example.com".freeze
@@ -16,11 +16,12 @@ class OidcResourceIndicatorsTest < ActionDispatch::IntegrationTest
     @user = User.create!(email_address: "resource_test@example.com", password: "password123")
     @user.groups << @group
 
-    @cli = Application.create!(name: "Resource CLI", slug: "resource-cli", app_type: "oidc", is_public_client: true, active: true)
+    @cli = Application.create!(name: "Resource CLI", slug: "resource-cli", app_type: "oidc", is_public_client: true, active: true,
+      allowed_resources: RESOURCE)
     @cli.allowed_groups << @group
 
     @web = Application.create!(name: "Resource Web", slug: "resource-web", app_type: "oidc",
-      is_public_client: true, active: true, skip_consent: true, redirect_uris: ["https://app.example.com/cb"].to_json)
+      is_public_client: true, active: true, skip_consent: true, allowed_resources: RESOURCE, redirect_uris: ["https://app.example.com/cb"].to_json)
     @web.allowed_groups << @group
 
     @resource_secret = "resource-server-secret-value-abcdefghij"
@@ -116,6 +117,71 @@ class OidcResourceIndicatorsTest < ActionDispatch::IntegrationTest
     assert_equal "invalid_target", JSON.parse(@response.body)["error"]
   end
 
+  # --- Which resources a client may name -------------------------------------
+
+  test "a client can't name a resource it isn't allowed, in either flow" do
+    other = "https://grafana.example.com"
+
+    post "/oauth/device_authorization", params: {
+      client_id: @cli.client_id, scope: "openid", resource: other,
+      code_challenge: PKCE_CHALLENGE, code_challenge_method: "S256"
+    }
+    assert_response :bad_request
+    assert_equal "invalid_target", response.parsed_body["error"]
+
+    sign_in_as(@user)
+    assert_no_difference "OidcAuthorizationCode.count" do
+      authorize(resource: other)
+    end
+    assert_equal "invalid_target", callback_params["error"]
+  end
+
+  test "a user who has consented is asked again, by name, about a resource they haven't been told of" do
+    @web.update!(skip_consent: false)
+    sign_in_as(@user)
+    authorize
+    post "/oauth/authorize/consent", params: {consent_request: consent_request}
+    assert callback_params["code"].present?
+
+    authorize(resource: RESOURCE, prompt: "none")
+    assert_equal "consent_required", callback_params["error"]
+
+    authorize(resource: RESOURCE)
+    assert_response :success
+    assert_match RESOURCE, response.body
+    post "/oauth/authorize/consent", params: {consent_request: consent_request}
+
+    authorize(resource: RESOURCE, prompt: "none")
+    assert callback_params["code"].present?
+  end
+
+  test "the device approval page names the resource, and approving remembers it" do
+    post "/oauth/device_authorization", params: {
+      client_id: @cli.client_id, scope: "openid", resource: RESOURCE,
+      code_challenge: PKCE_CHALLENGE, code_challenge_method: "S256"
+    }
+    code = response.parsed_body["user_code"]
+    sign_in_as(@user)
+
+    get "/device", params: {user_code: code}
+    assert_match RESOURCE, response.body
+
+    post "/device", params: {user_code: code}
+    assert OidcUserConsent.find_by!(user: @user, application: @cli).covers_resource?(RESOURCE)
+  end
+
+  test "a resource taken off the list can't be renewed" do
+    OidcUserConsent.record!(user: @user, application: @cli, scopes: %w[openid], resource: RESOURCE)
+    access = OidcAccessToken.create!(application: @cli, user: @user, scope: "openid", resource: RESOURCE)
+    refresh = OidcRefreshToken.create!(application: @cli, user: @user, oidc_access_token: access, scope: "openid", resource: RESOURCE)
+    @cli.update!(allowed_resources: "")
+
+    post "/oauth/token", params: {grant_type: "refresh_token", refresh_token: refresh.token, client_id: @cli.client_id}
+    assert_response :bad_request
+    assert_equal "invalid_target", response.parsed_body["error"]
+    assert_not refresh.reload.revoked?
+  end
+
   # --- Fallback --------------------------------------------------------------
 
   test "introspection aud falls back to the client when no resource was bound" do
@@ -127,6 +193,18 @@ class OidcResourceIndicatorsTest < ActionDispatch::IntegrationTest
   end
 
   private
+
+  def authorize(**extra)
+    get "/oauth/authorize", params: {
+      response_type: "code", client_id: @web.client_id,
+      redirect_uri: "https://app.example.com/cb", scope: "openid",
+      code_challenge: PKCE_CHALLENGE, code_challenge_method: "S256"
+    }.merge(extra)
+  end
+
+  def callback_params
+    Rack::Utils.parse_query(URI(response.location).query)
+  end
 
   def introspect(token)
     post "/oauth/introspect", params: {token: token, client_id: @resource.client_id, client_secret: @resource_secret}

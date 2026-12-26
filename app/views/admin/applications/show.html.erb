@@ -208,6 +208,17 @@
             </dd>
           </div>
           <div>
+            <dt class="text-sm font-medium text-gray-500 dark:text-gray-400">Allowed Resources</dt>
+            <dd class="mt-1 text-sm text-gray-900 dark:text-gray-100">
+              <% @application.parsed_allowed_resources.each do |uri| %>
+                <code class="block bg-gray-100 dark:bg-gray-700 dark:text-gray-200 px-3 py-2 rounded font-mono text-xs break-all mb-2"><%= uri %></code>
+              <% end %>
+              <% if @application.parsed_allowed_resources.empty? %>
+                <span class="text-gray-400 dark:text-gray-500">None: it can't request tokens for other services</span>
+              <% end %>
+            </dd>
+          </div>
+          <div>
             <dt class="text-sm font-medium text-gray-500 dark:text-gray-400">
               Backchannel Logout URI
               <% if @application.supports_backchannel_logout? %>

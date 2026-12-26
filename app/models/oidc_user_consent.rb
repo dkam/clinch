@@ -23,12 +23,13 @@ class OidcUserConsent < ApplicationRecord
   # request can never shrink a prior grant or wipe its claims. claims_requests is
   # written only when supplied (nil = keep whatever is stored, defaulting to {}
   # for a brand-new record).
-  def self.record!(user:, application:, scopes:, claims_requests: nil, merge: false)
+  def self.record!(user:, application:, scopes:, claims_requests: nil, resource: nil, merge: false)
     consent = find_or_initialize_by(user: user, application: application)
     incoming = Array(scopes)
     consent.scopes = merge ? (consent.scopes | incoming) : incoming
     consent.claims_requests = claims_requests unless claims_requests.nil?
     consent.claims_requests ||= {}
+    consent.add_resource(resource)
     consent.granted_at = Time.current
     consent.save!
     consent
@@ -51,6 +52,20 @@ class OidcUserConsent < ApplicationRecord
 
     # All requested scopes must be included in granted scopes
     (requested - granted).empty?
+  end
+
+  # The resources (RFC 8707) the user has been told this client reaches on
+  # their behalf.
+  def resources
+    resources_granted.to_s.split
+  end
+
+  def add_resource(resource)
+    self.resources_granted = (resources | [resource]).join("\n") if resource.present?
+  end
+
+  def covers_resource?(resource)
+    resource.blank? || resources.include?(resource)
   end
 
   # Get a human-readable list of scopes

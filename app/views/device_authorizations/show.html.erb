@@ -31,6 +31,13 @@
         </div>
       <% end %>
 
+      <% if @device_code.resource.present? %>
+        <div class="rounded-md bg-amber-50 dark:bg-amber-900/30 p-4 mb-6 text-sm text-amber-800 dark:text-amber-200">
+          <p>It will act as you at:</p>
+          <p class="mt-1 font-mono text-xs break-all"><%= @device_code.resource %></p>
+        </div>
+      <% end %>
+
       <%= form_with url: device_verification_path, method: :post, class: "space-y-3", data: { turbo: false }, local: true do |form| %>
         <%= form.hidden_field :user_code, value: @device_code.user_code %>
         <%= form.submit "Approve",
