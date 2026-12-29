@@ -61,6 +61,9 @@
           </main>
         </div>
       </div>
+
+      <%# Filled with reauthentications/_dialog when a form needs the password first. %>
+      <div id="reauthentication" data-controller="reauthentication" data-action="turbo:submit-end@document->reauthentication#submitted"></div>
     <% else %>
       <!-- Public layout (signup/signin) -->
       <div class="absolute top-4 right-4" data-controller="dark-mode">

@@ -3,6 +3,8 @@ require "test_helper"
 # Changing anything in the admin area takes a password entered in the last 15
 # minutes, so a copied session cookie can look but not touch.
 class AdminReauthenticationTest < ActionDispatch::IntegrationTest
+  TURBO = {"Accept" => "text/vnd.turbo-stream.html, text/html, application/xhtml+xml"}.freeze
+
   setup do
     @admin = users(:two)
     sign_in_as(@admin) # the session cookie and nothing else, as a thief would have
@@ -52,6 +54,31 @@ class AdminReauthenticationTest < ActionDispatch::IntegrationTest
 
       sign_in_as(@admin)
     end
+  end
+
+  # Turbo sends a form with this Accept header, and it stays on its page to be
+  # sent again. test/system/reauthentication_test.rb has the browser's half.
+  test "a form sent by Turbo asks over its page, and goes through once the password is confirmed" do
+    group = groups(:one)
+
+    delete admin_group_path(group), headers: TURBO
+    assert_response :forbidden
+    assert_select "turbo-stream[action=update][target=reauthentication]"
+    assert Group.exists?(group.id)
+
+    post reauthentication_path, params: {password: "wrong", in_page: true}, headers: TURBO
+    assert_response :unprocessable_entity
+    assert_select "turbo-stream[target=reauthentication_error]", text: /Incorrect password/
+
+    delete admin_group_path(group), headers: TURBO
+    assert_response :forbidden
+
+    post reauthentication_path, params: {password: "password", in_page: true}, headers: TURBO
+    assert_response :no_content
+
+    delete admin_group_path(group), headers: TURBO
+    assert_redirected_to admin_groups_path
+    assert_not Group.exists?(group.id)
   end
 
   test "looking around doesn't ask" do

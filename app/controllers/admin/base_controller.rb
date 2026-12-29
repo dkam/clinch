@@ -3,7 +3,7 @@ module Admin
     before_action :require_admin
     # Everything but looking takes a recently confirmed password, so that a
     # copied session cookie can't make its holder an administrator for good. The
-    # forms ask too: asked only on saving, they'd lose what had been filled in.
+    # forms ask before they open, too, so that saving one rarely has to.
     require_recent_authentication unless: -> { (request.get? || request.head?) && %w[new edit].exclude?(action_name) }
 
     private
