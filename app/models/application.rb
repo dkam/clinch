@@ -84,6 +84,9 @@ class Application < ApplicationRecord
   validate :backchannel_logout_uri_must_be_https_in_production, if: -> { backchannel_logout_uri.present? }
   validate :backchannel_logout_uri_not_internal, if: -> { backchannel_logout_uri.present? }
 
+  # Only when they change, so one saved before this was checked doesn't stop
+  # everything else about its application from being saved.
+  validate :redirect_uris_are_full_addresses, if: -> { oidc? && will_save_change_to_redirect_uris? }
   validate :allowed_resources_are_absolute_uris, if: -> { allowed_resources.present? }
 
   # Icon validation using ActiveStorage validators
@@ -109,6 +112,7 @@ class Application < ApplicationRecord
   }
 
   before_validation :generate_client_credentials, on: :create, if: :oidc?
+  before_validation :complete_paths_from_landing_url
 
   # Default header configuration for ForwardAuth
   DEFAULT_HEADERS = {
@@ -211,7 +215,8 @@ class Application < ApplicationRecord
   # OIDC helpers
   def parsed_redirect_uris
     return [] unless redirect_uris.present?
-    JSON.parse(redirect_uris)
+    # One address in quotes is JSON as well, but not a list.
+    Array.wrap(JSON.parse(redirect_uris)).map(&:to_s)
   rescue JSON::ParserError
     redirect_uris.split("\n").map(&:strip).reject(&:blank?)
   end
@@ -407,6 +412,53 @@ class Application < ApplicationRecord
     uri = URI.parse(uri).normalize
     uri.port = nil if uri.port == uri.default_port
     uri.to_s.chomp("/")
+  end
+
+  # Most applications are signed in to and out of on the host people open them
+  # at, so an administrator can type only the path. It's the full address that
+  # is kept: a redirect URI has to be exactly what the application sends, and
+  # neither should move when the landing URL does.
+  def complete_paths_from_landing_url
+    origin = landing_url_origin
+    return unless origin
+
+    complete = ->(uri) { path_only?(uri) ? "#{origin}#{uri}" : uri }
+
+    self.backchannel_logout_uri = complete.call(backchannel_logout_uri)
+    if parsed_redirect_uris.any? { |uri| path_only?(uri) }
+      self.redirect_uris = parsed_redirect_uris.map(&complete).join("\n")
+    end
+  end
+
+  # Normalized, as applications send their host name in lower case.
+  def landing_url_origin
+    uri = URI.parse(landing_url.to_s).normalize
+    uri.origin if uri.is_a?(URI::HTTP) && uri.host.present?
+  rescue URI::InvalidURIError
+    nil
+  end
+
+  # "//example.com/callback" is another host, not a path.
+  def path_only?(uri)
+    uri.to_s.match?(%r{\A/(?!/)})
+  end
+
+  # Anything less never matches what an application sends, and nothing would say
+  # so until someone tried to sign in.
+  def redirect_uris_are_full_addresses
+    bad = parsed_redirect_uris.reject { |uri| full_address?(uri) }
+    return if bad.empty?
+
+    errors.add(:redirect_uris, "must be full addresses, or paths with a landing URL to complete them: #{bad.join(", ")}")
+  end
+
+  # Any scheme will do, as phone and desktop apps have their own. But
+  # "app.example.com:8080/callback" parses as an address whose scheme is the
+  # host, so digits after the first colon mean the scheme was left out.
+  def full_address?(uri)
+    URI.parse(uri).absolute? && !uri.match?(%r{\A[^/:]+:\d})
+  rescue URI::InvalidURIError
+    false
   end
 
   def allowed_resources_are_absolute_uris

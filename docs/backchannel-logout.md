@@ -66,6 +66,7 @@ Clinch provides two distinct actions for managing application access:
 2. Edit or create an OIDC application
 3. In the "Backchannel Logout URI" field, enter the application's logout endpoint
    - Example: `https://kavita.local/oidc/backchannel-logout`
+   - A path such as `/oidc/backchannel-logout` is saved as a full address on the Landing URL's host
    - Must be HTTPS in production
    - Leave blank if the application doesn't support backchannel logout
 
