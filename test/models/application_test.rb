@@ -94,6 +94,77 @@ class ApplicationTest < ActiveSupport::TestCase
     end
   end
 
+  test "paths are saved as full addresses on the landing URL's host" do
+    app = applications(:kavita_app)
+    app.update!(
+      landing_url: "https://Kavita.example.com:8443/library?tab=new",
+      redirect_uris: "/signin-oidc?a=1\r\nhttps://auth.example.net/callback\r\n",
+      backchannel_logout_uri: " /oidc/logout "
+    )
+
+    assert_equal ["https://kavita.example.com:8443/signin-oidc?a=1", "https://auth.example.net/callback"], app.reload.parsed_redirect_uris
+    assert_equal "https://kavita.example.com:8443/oidc/logout", app.backchannel_logout_uri
+
+    # What the application sends hasn't changed because its landing URL has.
+    app.update!(landing_url: "https://elsewhere.example.com")
+    assert_equal "https://kavita.example.com:8443/signin-oidc?a=1", app.reload.parsed_redirect_uris.first
+    assert_equal "https://kavita.example.com:8443/oidc/logout", app.backchannel_logout_uri
+  end
+
+  test "a path is completed in a self-registered application's list too" do
+    app = applications(:kavita_app)
+    app.update!(landing_url: "https://kavita.example.com", redirect_uris: ["https://kavita.example.com/a", "/b"].to_json)
+
+    assert_equal ["https://kavita.example.com/a", "https://kavita.example.com/b"], app.reload.parsed_redirect_uris
+  end
+
+  test "a path with no landing URL to complete it is refused" do
+    app = applications(:kavita_app)
+    app.assign_attributes(landing_url: "", redirect_uris: "/callback", backchannel_logout_uri: "/logout")
+
+    assert_not app.valid?
+    assert_match %r{must be full addresses.*: /callback\z}, app.errors[:redirect_uris].join
+    assert app.errors[:backchannel_logout_uri].any?
+  end
+
+  test "a completed backchannel logout path is held to the same rules as a full one" do
+    app = applications(:kavita_app)
+    app.assign_attributes(landing_url: "http://192.168.1.10", backchannel_logout_uri: "/logout")
+
+    assert_not app.valid?
+    assert_includes app.errors[:backchannel_logout_uri].join, "private, loopback, or link-local"
+  end
+
+  test "a redirect URI that could never match is refused" do
+    app = applications(:kavita_app)
+    app.landing_url = "https://kavita.example.com"
+
+    ["//other.example.com/callback", "kavita.example.com/callback", "kavita.example.com:8080/callback", "https://kavita example.com"].each do |uri|
+      app.redirect_uris = uri
+      assert_not app.valid?, uri
+      assert_includes app.errors[:redirect_uris].join, uri
+    end
+
+    ["http://localhost:3000/callback", "http://[::1]:3000/callback", "com.example.app:/oauth2redirect", "myapp://callback"].each do |uri|
+      app.redirect_uris = uri
+      assert app.valid?, "#{uri}: #{app.errors.full_messages.to_sentence}"
+    end
+  end
+
+  test "a redirect URI saved before they were checked doesn't stop other changes" do
+    app = applications(:kavita_app)
+    app.update_column(:redirect_uris, "kavita.example.com/callback")
+
+    assert app.update(description: "Books"), app.errors.full_messages.to_sentence
+  end
+
+  test "one redirect URI in quotes is a list of one" do
+    app = applications(:kavita_app)
+    app.redirect_uris = '"https://kavita.example.com/signin-oidc"'
+
+    assert_equal ["https://kavita.example.com/signin-oidc"], app.parsed_redirect_uris
+  end
+
   test "a landing_url that is not a URL is still refused" do
     app = applications(:kavita_app)
     app.landing_url = "not a url"

@@ -63,6 +63,20 @@ module Admin
       assert_select "h3", text: /API Keys/, count: 0
     end
 
+    test "the form takes a path for the addresses, and shows them completed" do
+      app = applications(:kavita_app)
+
+      # A browser won't send a path from an input of type url.
+      get edit_admin_application_path(app)
+      assert_select "input[type=text][name='application[backchannel_logout_uri]']"
+
+      patch admin_application_path(app), params: {application: {landing_url: "https://kavita.example.com/", redirect_uris: "/signin-oidc", backchannel_logout_uri: "/logout"}}
+      assert_redirected_to admin_application_path(app)
+      follow_redirect!
+      assert_match "https://kavita.example.com/signin-oidc", response.body
+      assert_match "https://kavita.example.com/logout", response.body
+    end
+
     test "an admin can let a forward auth application accept access tokens" do
       assert_not @app.accept_access_tokens?
 
