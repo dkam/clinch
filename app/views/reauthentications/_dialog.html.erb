@@ -1,0 +1,24 @@
+<%# Shown over the page whose form was refused. Temporary, so that Turbo doesn't keep it in its copy of the page. %>
+<dialog data-reauthentication-target="dialog" data-action="close->reauthentication#closed" data-turbo-temporary aria-labelledby="reauthentication_title"
+        class="m-auto w-full max-w-md rounded-lg bg-white dark:bg-gray-800 p-6 shadow-xl backdrop:bg-gray-900/50">
+  <h2 id="reauthentication_title" class="text-lg font-medium leading-6 text-gray-900 dark:text-gray-100">Confirm your password</h2>
+  <p class="mt-2 text-sm text-gray-500 dark:text-gray-400">
+    It's been a while since you signed in, and this change needs your password. Enter it to carry on with what you were doing.
+  </p>
+
+  <%= form_with(url: reauthentication_path, method: :post, class: "mt-4") do |form| %>
+    <%= form.hidden_field :in_page, value: true, id: nil %>
+    <%= form.label :password, for: "reauthentication_password", class: "block text-sm font-medium text-gray-700 dark:text-gray-300" %>
+    <%= form.password_field :password, id: "reauthentication_password", required: true, autofocus: true, autocomplete: "current-password",
+        data: {reauthentication_target: "password"}, aria: {describedby: "reauthentication_error"},
+        class: "mt-1 block w-full rounded-md border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 shadow-sm focus:border-blue-500 focus:ring-blue-500 sm:text-sm" %>
+    <p id="reauthentication_error" role="alert" class="mt-2 text-sm text-red-600 dark:text-red-400"></p>
+
+    <div class="mt-4 flex gap-3">
+      <%= form.submit "Continue",
+          class: "inline-flex justify-center rounded-md border border-transparent bg-blue-600 px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 dark:focus:ring-offset-gray-900" %>
+      <button type="button" data-action="reauthentication#cancel"
+              class="inline-flex justify-center rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 px-4 py-2 text-sm font-medium text-gray-700 dark:text-gray-200 shadow-sm hover:bg-gray-50 dark:hover:bg-gray-600 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 dark:focus:ring-offset-gray-900">Cancel</button>
+    </div>
+  <% end %>
+</dialog>

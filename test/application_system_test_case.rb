@@ -42,5 +42,10 @@ if Capybara::VERSION == "3.40.0"
 end
 
 class ApplicationSystemTestCase < ActionDispatch::SystemTestCase
-  driven_by :selenium, using: :headless_chrome, screen_size: [1400, 1400]
+  # Chrome warns about a password found in a data breach, as "password" has
+  # been, a moment after it's used to sign in. The warning takes every click and
+  # key until it's dismissed, and a test can't see it.
+  driven_by :selenium, using: :headless_chrome, screen_size: [1400, 1400] do |options|
+    options.add_preference("profile.password_manager_leak_detection", false)
+  end
 end

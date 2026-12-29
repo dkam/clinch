@@ -35,6 +35,7 @@ module RecentAuthentication
 
   def require_recent_authentication
     return if recently_authenticated?
+    return ask_for_password_in_page if turbo_form_submission?
 
     session[:return_to_after_reauthenticating] = request.get? ? request.fullpath : local_referer_path
 
@@ -46,6 +47,20 @@ module RecentAuthentication
       session[:change_awaiting_reauthentication] = !request.get?
       redirect_to new_reauthentication_path
     end
+  end
+
+  # Going to another page for the password would lose what had been filled in,
+  # and a file chosen in a form can't be put back by any server. So a form asks
+  # over the page it's on, and is sent again once the password is confirmed: see
+  # reauthentication_controller.js. Nothing of the refused change is kept here.
+  def ask_for_password_in_page
+    render turbo_stream: turbo_stream.update("reauthentication", partial: "reauthentications/dialog"), status: :forbidden
+  end
+
+  # Turbo says it takes streams when it sends a form, but not when it follows a
+  # link. A browser without JavaScript never does.
+  def turbo_form_submission?
+    !request.get? && !request.head? && request.format&.turbo_stream?
   end
 
   # Checks the signed-in user's password before something that needs it, against
