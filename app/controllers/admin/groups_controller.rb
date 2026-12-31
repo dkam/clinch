@@ -14,101 +14,35 @@ module Admin
 
     def new
       @group = Group.new
-      @available_users = User.order(:email_address)
-      @available_applications = Application.order(:name)
+      load_choices
     end
 
     def create
-      create_params = group_params
-
-      # Parse custom_claims JSON if provided
-      if create_params[:custom_claims].present?
-        begin
-          create_params[:custom_claims] = JSON.parse(create_params[:custom_claims])
-        rescue JSON::ParserError
-          @group = Group.new
-          @group.errors.add(:custom_claims, "must be valid JSON")
-          @available_users = User.order(:email_address)
-          @available_applications = Application.order(:name)
-          render :new, status: :unprocessable_entity
-          return
-        end
-      else
-        # If empty or blank, set to empty hash (NOT NULL constraint)
-        create_params[:custom_claims] = {}
-      end
-
-      @group = Group.new(create_params)
+      @group = Group.new(group_params)
       admin_before = admin_user_ids
 
       if @group.save
-        # Handle user assignments
-        if params[:group][:user_ids].present?
-          user_ids = params[:group][:user_ids].reject(&:blank?)
-          @group.users = User.where(id: user_ids)
-        end
-
-        # Handle application assignments
-        if params[:group][:application_ids].present?
-          application_ids = params[:group][:application_ids].reject(&:blank?)
-          @group.applications = Application.where(id: application_ids)
-        end
-
+        assign_members_and_applications
         notify_admin_access_delta(admin_before, fallback_group: @group)
         log_admin_action("created group", @group, {"admin" => @group.admin?, **membership_changes({}, memberships(@group))})
         redirect_to admin_group_path(@group), notice: "Group created successfully."
       else
-        @available_users = User.order(:email_address)
-        @available_applications = Application.order(:name)
-        render :new, status: :unprocessable_entity
+        show_again :new
       end
     end
 
     def edit
-      @available_users = User.order(:email_address)
-      @available_applications = Application.order(:name)
+      load_choices
     end
 
     def update
-      update_params = group_params
       admin_before = admin_user_ids
       before = memberships(@group)
 
-      # Parse custom_claims JSON if provided
-      if update_params[:custom_claims].present?
-        begin
-          update_params[:custom_claims] = JSON.parse(update_params[:custom_claims])
-        rescue JSON::ParserError
-          @group.errors.add(:custom_claims, "must be valid JSON")
-          @available_users = User.order(:email_address)
-          @available_applications = Application.order(:name)
-          render :edit, status: :unprocessable_entity
-          return
-        end
-      else
-        # If empty or blank, set to empty hash (NOT NULL constraint)
-        update_params[:custom_claims] = {}
-      end
-
       saved = Group.transaction do
-        next false unless @group.update(update_params)
+        next false unless @group.update(group_params)
 
-        # Handle user assignments
-        if params[:group][:user_ids].present?
-          user_ids = params[:group][:user_ids].reject(&:blank?)
-          @group.users = User.where(id: user_ids)
-        else
-          @group.users = []
-        end
-
-        # Handle application assignments
-        if params[:group][:application_ids].present?
-          application_ids = params[:group][:application_ids].reject(&:blank?)
-          @group.applications = Application.where(id: application_ids)
-        else
-          @group.applications = []
-        end
-
+        assign_members_and_applications
         keeps_own_admin_access? || raise(ActiveRecord::Rollback)
       end
 
@@ -117,9 +51,7 @@ module Admin
         log_admin_update("updated group", @group, before)
         redirect_to admin_group_path(@group), notice: "Group updated successfully."
       else
-        @available_users = User.order(:email_address)
-        @available_applications = Application.order(:name)
-        render :edit, status: :unprocessable_entity
+        show_again :edit
       end
     end
 
@@ -146,6 +78,24 @@ module Admin
 
     def set_group
       @group = Group.find(params[:id])
+    end
+
+    def load_choices
+      @available_users = User.order(:email_address)
+      @available_applications = Application.order(:name)
+    end
+
+    # The form with its errors, ticked as it was sent
+    def show_again(form)
+      load_choices
+      @chosen_user_ids = chosen_ids(:group, :user_ids)
+      @chosen_application_ids = chosen_ids(:group, :application_ids)
+      render form, status: :unprocessable_entity
+    end
+
+    def assign_members_and_applications
+      @group.users = User.where(id: chosen_ids(:group, :user_ids))
+      @group.applications = Application.where(id: chosen_ids(:group, :application_ids))
     end
 
     # Whether, with a change applied but not yet committed, the admin making it

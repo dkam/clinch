@@ -12,7 +12,8 @@
     <div class="space-y-6">
       <% oidc_apps.each do |app| %>
         <% app_claim = user.application_user_claims.find_by(application: app) %>
-        <details class="border dark:border-gray-700 rounded-lg" <%= "open" if app_claim&.custom_claims&.any? %>>
+        <% refused_claim = @refused_claim if @refused_claim&.application_id == app.id %>
+        <details class="border dark:border-gray-700 rounded-lg" <%= "open" if refused_claim || app_claim&.custom_claims&.any? %>>
           <summary class="cursor-pointer bg-gray-50 dark:bg-gray-800 px-4 py-3 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-t-lg flex items-center justify-between">
             <div class="flex items-center gap-3">
               <span class="font-medium text-gray-900 dark:text-gray-100"><%= app.name %></span>
@@ -37,7 +38,7 @@
               <div>
                 <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Custom Claims (JSON)</label>
                 <%= text_area_tag :custom_claims,
-                    (app_claim&.custom_claims.present? ? JSON.pretty_generate(app_claim.custom_claims) : ""),
+                    claims_text((refused_claim || app_claim)&.custom_claims),
                     rows: 8,
                     class: "w-full rounded-md border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 shadow-sm focus:border-blue-500 focus:ring-blue-500 sm:text-sm font-mono",
                     placeholder: '{"kavita_groups": ["admin"], "library_access": "all"}',

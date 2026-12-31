@@ -121,11 +121,5 @@ module Admin
       get admin_application_path(@app)
       assert_match "Accepted, when minted for this application", response.body
     end
-
-    private
-
-    def checked_values(name)
-      css_select("input[name='#{name}'][checked]").map { |input| input["value"] }
-    end
   end
 end

@@ -1,4 +1,6 @@
 class User < ApplicationRecord
+  include CustomClaims
+
   # Encrypt TOTP secrets at rest (key derived from SECRET_KEY_BASE)
   encrypts :totp_secret
 
@@ -44,7 +46,6 @@ class User < ApplicationRecord
     format: {with: /\A[a-zA-Z0-9_-]+\z/, message: "can only contain letters, numbers, underscores, and hyphens"},
     length: {minimum: 2, maximum: 30}
   validates :password, length: {minimum: 8}, allow_nil: true
-  validate :no_reserved_claim_names
   validate :unconfirmed_email_is_usable, if: -> { unconfirmed_email.present? && will_save_change_to_unconfirmed_email? }
 
   # An address set by anything other than confirmation is unproven. Doing this
@@ -287,12 +288,6 @@ class User < ApplicationRecord
     oidc_user_consents.destroy_all
   end
 
-  # Parse custom_claims JSON field
-  def parsed_custom_claims
-    return {} if custom_claims.blank?
-    custom_claims.is_a?(Hash) ? custom_claims : {}
-  end
-
   # Get fully merged claims for a specific application
   def merged_claims_for_application(application)
     merged = {}
@@ -373,15 +368,6 @@ class User < ApplicationRecord
 
   def drop_pending_email_change
     self.unconfirmed_email = nil unless will_save_change_to_unconfirmed_email?
-  end
-
-  def no_reserved_claim_names
-    return if custom_claims.blank?
-
-    reserved_used = parsed_custom_claims.keys.map(&:to_s) & OidcClaims::RESERVED
-    if reserved_used.any?
-      errors.add(:custom_claims, "cannot override reserved OIDC claims: #{reserved_used.join(", ")}")
-    end
   end
 
   def generate_backup_codes

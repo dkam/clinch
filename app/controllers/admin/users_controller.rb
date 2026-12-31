@@ -18,80 +18,43 @@ module Admin
 
     def new
       @user = User.new
-      @available_groups = Group.order(:name)
+      load_choices
     end
 
     def create
       @user = User.new(user_params)
       @user.password = SecureRandom.alphanumeric(16) if user_params[:password].blank?
       @user.status = :pending_invitation
-      @user.skip_auto_assign = true if params[:auto_assign] == "0"
+      @user.skip_auto_assign = params[:auto_assign] == "0"
 
       if @user.save
-        assign_groups_from_params(@user)
+        # As well as the default groups, which saving has just added
+        assign_groups(@user, @user.groups | chosen_groups)
         InvitationsMailer.invite_user(@user).deliver_later
         log_admin_action("created user", @user, membership_changes({}, memberships(@user)))
         redirect_to admin_users_path, notice: "User created successfully. Invitation email sent to #{@user.email_address}."
       else
-        @available_groups = Group.order(:name)
-        render :new, status: :unprocessable_entity
+        show_again :new
       end
     end
 
     def edit
-      @applications = Application.active.order(:name)
-      @available_groups = Group.order(:name)
+      load_choices
     end
 
     def update
-      update_params = user_params
       old_email = @user.email_address
       before = memberships(@user)
 
-      # Disabling yourself would end your own session, and if you were the only
-      # administrator, nobody could undo it without a Rails console.
-      if @user == Current.session.user && update_params.key?(:status) && update_params[:status] != "active"
-        @user.errors.add(:base, "you cannot disable your own account")
-        @applications = Application.active.order(:name)
-        @available_groups = Group.order(:name)
-        render :edit, status: :unprocessable_entity
-        return
-      end
-
-      # Only update password if provided
-      update_params.delete(:password) if update_params[:password].blank?
-
-      # Parse custom_claims JSON if provided
-      if update_params[:custom_claims].present?
-        begin
-          update_params[:custom_claims] = JSON.parse(update_params[:custom_claims])
-        rescue JSON::ParserError
-          @user.errors.add(:custom_claims, "must be valid JSON")
-          @applications = Application.active.order(:name)
-          @available_groups = Group.order(:name)
-          render :edit, status: :unprocessable_entity
-          return
-        end
-      else
-        # If empty or blank, set to empty hash (NOT NULL constraint)
-        update_params[:custom_claims] = {}
-      end
-
-      if @user.update(update_params)
+      @user.assign_attributes(user_params)
+      if keeps_own_access? && @user.save
         end_sessions_after_password_change(@user) if @user.saved_change_to_password_digest?
-        unless assign_groups_from_params(@user)
-          @applications = Application.active.order(:name)
-          @available_groups = Group.order(:name)
-          render :edit, status: :unprocessable_entity
-          return
-        end
+        assign_groups(@user, chosen_groups) if groups_sent?
         notify_email_change(@user, old_email)
         log_admin_update("updated user", @user, before)
         redirect_to admin_users_path, notice: "User updated successfully."
       else
-        @applications = Application.active.order(:name)
-        @available_groups = Group.order(:name)
-        render :edit, status: :unprocessable_entity
+        show_again :edit
       end
     end
 
@@ -121,24 +84,17 @@ module Admin
     # POST /admin/users/:id/update_application_claims
     def update_application_claims
       application = Application.find(params[:application_id])
-
-      claims_json = params[:custom_claims].presence || "{}"
-      begin
-        claims = JSON.parse(claims_json)
-      rescue JSON::ParserError
-        redirect_to edit_admin_user_path(@user), alert: "Invalid JSON format for claims."
-        return
-      end
-
       app_claim = @user.application_user_claims.find_or_initialize_by(application: application)
-      app_claim.custom_claims = claims
+      app_claim.custom_claims = params[:custom_claims]
 
       if app_claim.save
-        log_admin_action("set application claims for", @user, "application" => application.name, "claims" => claims)
+        log_admin_action("set application claims for", @user, "application" => application.name, "claims" => app_claim.custom_claims)
         redirect_to edit_admin_user_path(@user), notice: "App-specific claims updated for #{application.name}."
       else
-        error_message = app_claim.errors.full_messages.join(", ")
-        redirect_to edit_admin_user_path(@user), alert: "Failed to update claims: #{error_message}"
+        @refused_claim = app_claim
+        load_choices
+        flash.now[:alert] = "Claims for #{application.name} not saved: #{app_claim.errors.full_messages.to_sentence}"
+        render :edit, status: :unprocessable_entity
       end
     end
 
@@ -161,32 +117,54 @@ module Admin
       @user = User.find(params[:id])
     end
 
+    # A blank password keeps the current one, or has one made up.
     def user_params
-      params.require(:user).permit(:email_address, :username, :name, :password, :status, :totp_required, :custom_claims)
+      permitted = params.require(:user).permit(:email_address, :username, :name, :password, :status, :totp_required, :custom_claims)
+      permitted.delete(:password) if permitted[:password].blank?
+      permitted
     end
 
-    # Apply group_ids from the form, with a guard preventing self-demotion when
-    # the user is the last member of the last admin group. Returns true on
-    # success, false if a guard fired (caller should re-render).
-    def assign_groups_from_params(user)
-      return true unless params[:user].key?(:group_ids)
+    def load_choices
+      @available_groups = Group.order(:name)
+      @applications = Application.active.order(:name)
+    end
 
-      raw_ids = Array(params[:user][:group_ids]).reject(&:blank?).map(&:to_i)
-      new_groups = Group.where(id: raw_ids)
+    # The form with its errors, ticked as it was sent
+    def show_again(form)
+      load_choices
+      @chosen_group_ids = chosen_ids(:user, :group_ids) if groups_sent?
+      render form, status: :unprocessable_entity
+    end
 
-      if user == Current.session.user
-        losing_admin = user.groups.where(admin: true).any? && new_groups.none?(&:admin?)
-        if losing_admin
-          user.errors.add(:base, "you cannot remove yourself from all administrator groups")
-          return false
-        end
+    def chosen_groups
+      Group.where(id: chosen_ids(:user, :group_ids))
+    end
+
+    # The form always sends its groups, even with none ticked. A request that
+    # doesn't mention them leaves them alone.
+    def groups_sent?
+      params[:user].key?(:group_ids)
+    end
+
+    # Disabling yourself would end your own session, and leaving your last
+    # administrators group your access. If you were the only administrator,
+    # nobody could undo either without a Rails console. Asked before anything is
+    # saved, so that a refused form changes nothing.
+    def keeps_own_access?
+      return true unless @user == Current.session.user
+
+      @user.errors.add(:base, "you cannot disable your own account") unless @user.active?
+      if groups_sent? && chosen_groups.none?(&:admin?)
+        @user.errors.add(:base, "you cannot remove yourself from all administrator groups")
       end
+      @user.errors.none?
+    end
 
+    def assign_groups(user, groups)
       admin_before = admin_user_ids
       left_behind = user.groups.find(&:admin?)
-      user.groups = new_groups
+      user.groups = groups
       notify_admin_access_delta(admin_before, fallback_group: left_behind)
-      true
     end
 
     # As when a user changes their own (ProfilesController): whoever was signed

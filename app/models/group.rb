@@ -1,4 +1,6 @@
 class Group < ApplicationRecord
+  include CustomClaims
+
   has_many :user_groups, dependent: :destroy
   has_many :users, through: :user_groups
   has_many :application_groups, dependent: :destroy
@@ -15,18 +17,11 @@ class Group < ApplicationRecord
   # character (a newline) can't go in a header at all.
   validates :name, format: {without: /[,[:cntrl:]]/, message: "can't contain commas or control characters"}
   normalizes :name, with: ->(name) { name.strip.downcase }
-  validate :no_reserved_claim_names
 
   scope :auto_assign, -> { where(auto_assign: true) }
   scope :admin, -> { where(admin: true) }
 
   before_destroy :ensure_other_admin_group_exists
-
-  # Parse custom_claims JSON field
-  def parsed_custom_claims
-    return {} if custom_claims.blank?
-    custom_claims.is_a?(Hash) ? custom_claims : {}
-  end
 
   private
 
@@ -35,14 +30,5 @@ class Group < ApplicationRecord
     return if Group.where(admin: true).where.not(id: id).exists?
     errors.add(:base, "cannot delete the last administrators group")
     throw :abort
-  end
-
-  def no_reserved_claim_names
-    return if custom_claims.blank?
-
-    reserved_used = parsed_custom_claims.keys.map(&:to_s) & OidcClaims::RESERVED
-    if reserved_used.any?
-      errors.add(:custom_claims, "cannot override reserved OIDC claims: #{reserved_used.join(", ")}")
-    end
   end
 end
