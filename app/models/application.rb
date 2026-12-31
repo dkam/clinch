@@ -175,6 +175,12 @@ class Application < ApplicationRecord
     !self_registered? || allowed_groups.any?
   end
 
+  # Whether a new application is to be a public client. The form sends "false"
+  # for one that isn't, so is_public_client itself won't do as the answer.
+  def is_public_client_selected?
+    ActiveModel::Type::Boolean.new.cast(is_public_client)
+  end
+
   # Client type checks (for OIDC)
   def public_client?
     client_secret_digest.blank?
@@ -569,11 +575,6 @@ class Application < ApplicationRecord
       secret = SecureRandom.urlsafe_base64(48)
       self.client_secret = secret
     end
-  end
-
-  # Check if the user selected public client option
-  def is_public_client_selected?
-    ActiveModel::Type::Boolean.new.cast(is_public_client)
   end
 
   # The dashboard links here. Parsed, not matched for an http URL somewhere in

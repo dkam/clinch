@@ -63,6 +63,37 @@ module Admin
       assert_select "h3", text: /API Keys/, count: 0
     end
 
+    # Saved again without looking, a form that had lost them would make another
+    # kind of client than was asked for, that nobody could use.
+    test "a new application refused for an error keeps its client type and groups" do
+      post admin_applications_path, params: {application: {name: "", slug: "spa", app_type: "oidc", is_public_client: "true", group_ids: [groups(:one).id]}}
+      assert_response :unprocessable_entity
+      assert_equal ["true"], checked_values("application[is_public_client]")
+      assert_equal [groups(:one).id.to_s], checked_values("application[group_ids][]")
+
+      post admin_applications_path, params: {application: {name: "", slug: "web", app_type: "oidc", is_public_client: "false"}}
+      assert_response :unprocessable_entity
+      assert_equal ["false"], checked_values("application[is_public_client]")
+      assert_empty checked_values("application[group_ids][]")
+    end
+
+    test "an edit refused for an error keeps the groups as they were ticked" do
+      app = applications(:kavita_app)
+      app.allowed_groups = [groups(:one)]
+
+      patch admin_application_path(app), params: {application: {name: "", group_ids: [groups(:two).id]}}
+
+      assert_response :unprocessable_entity
+      assert_equal [groups(:two).id.to_s], checked_values("application[group_ids][]")
+      assert_equal [groups(:one)], app.reload.allowed_groups.to_a
+    end
+
+    test "the form for a new application starts as a confidential client" do
+      get new_admin_application_path
+
+      assert_equal ["false"], checked_values("application[is_public_client]")
+    end
+
     test "the form takes a path for the addresses, and shows them completed" do
       app = applications(:kavita_app)
 
@@ -89,6 +120,12 @@ module Admin
       assert @app.reload.accept_access_tokens?
       get admin_application_path(@app)
       assert_match "Accepted, when minted for this application", response.body
+    end
+
+    private
+
+    def checked_values(name)
+      css_select("input[name='#{name}'][checked]").map { |input| input["value"] }
     end
   end
 end
