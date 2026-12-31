@@ -69,7 +69,7 @@ module Admin
 
         redirect_to admin_application_path(@application)
       else
-        @chosen_group_ids = chosen_group_ids
+        @chosen_group_ids = chosen_ids(:application, :group_ids)
         render :new, status: :unprocessable_entity
       end
     end
@@ -94,7 +94,7 @@ module Admin
         redirect_to admin_application_path(@application), notice: "Application updated successfully."
       else
         @available_groups = Group.order(:name)
-        @chosen_group_ids = chosen_group_ids
+        @chosen_group_ids = chosen_ids(:application, :group_ids)
         render :edit, status: :unprocessable_entity
       end
     end
@@ -133,12 +133,6 @@ module Admin
 
     def set_application
       @application = Application.find(params[:id])
-    end
-
-    # The groups ticked in a form that's shown again with errors. They aren't on
-    # the application yet, and saving it without them would leave them out.
-    def chosen_group_ids
-      Array(params[:application][:group_ids]).compact_blank.map(&:to_i)
     end
 
     def application_params

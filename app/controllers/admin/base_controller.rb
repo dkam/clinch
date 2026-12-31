@@ -15,6 +15,13 @@ module Admin
       end
     end
 
+    # The ids ticked in a form's list of checkboxes. When the form is shown again
+    # with errors it's ticked from these, as they aren't on the record yet, and
+    # saving it without them would leave them out.
+    def chosen_ids(form, list)
+      Array(params[form][list]).compact_blank.map(&:to_i)
+    end
+
     # The set of user ids currently holding administrator access.
     def admin_user_ids
       User.joins(:groups).where(groups: {admin: true}).distinct.pluck(:id).to_set

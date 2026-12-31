@@ -1,6 +1,14 @@
 module ClaimsHelper
   include ClaimsMerger
 
+  # Custom claims for a form to show: laid out for reading, or as they were
+  # typed if that wasn't JSON.
+  def claims_text(claims)
+    return "" if claims.blank?
+
+    claims.is_a?(String) ? claims : JSON.pretty_generate(claims)
+  end
+
   # Preview final merged claims for a user accessing an application
   def preview_user_claims(user, application)
     claims = {

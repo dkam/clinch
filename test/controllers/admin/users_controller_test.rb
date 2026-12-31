@@ -64,6 +64,87 @@ module Admin
       assert_not_includes created.groups, groups(:everyone)
     end
 
+    test "a new user joins the default groups as well as the ones ticked" do
+      post admin_users_path, params: {
+        user: {email_address: "editor@example.com", group_ids: ["", groups(:editor_group).id]},
+        auto_assign: "1"
+      }
+
+      assert_equal [groups(:editor_group), groups(:everyone)].sort, User.find_by(email_address: "editor@example.com").groups.sort
+    end
+
+    test "a new user's custom claims are used" do
+      post admin_users_path, params: {user: {email_address: "claims@example.com", custom_claims: '{"team": "backend"}'}}
+
+      assert_equal({"team" => "backend"}, User.find_by(email_address: "claims@example.com").parsed_custom_claims)
+    end
+
+    test "a new user refused for an error keeps the form as it was sent" do
+      post admin_users_path, params: {
+        user: {
+          email_address: users(:bob).email_address, name: "New Bob", password: "a password", totp_required: "1",
+          group_ids: ["", groups(:editor_group).id], custom_claims: '{"team": '
+        },
+        auto_assign: "0"
+      }
+
+      assert_response :unprocessable_entity
+      assert_select "input[name='user[name]'][value='New Bob']"
+      assert_equal ["1"], checked_values("user[totp_required]")
+      assert_equal [groups(:editor_group).id.to_s], checked_values("user[group_ids][]")
+      assert_empty checked_values("auto_assign")
+      assert_equal '{"team":', text_in("user[custom_claims]")
+      # The one thing a page can't be given back
+      assert_match "Type the password again", response.body
+      assert_no_match "a password", response.body
+    end
+
+    test "an edit refused for an error keeps the form as it was sent, and saves none of it" do
+      bob = users(:bob)
+      groups_before = bob.groups.to_a
+
+      patch admin_user_path(bob), params: {
+        user: {email_address: bob.email_address, name: "Robert", group_ids: ["", groups(:two).id], custom_claims: '{"team": '}
+      }
+
+      assert_response :unprocessable_entity
+      assert_select "input[name='user[name]'][value='Robert']"
+      assert_equal [groups(:two).id.to_s], checked_values("user[group_ids][]")
+      assert_equal '{"team":', text_in("user[custom_claims]")
+      assert_no_match "Type the password again", response.body
+      assert_equal groups_before.sort, bob.reload.groups.sort
+      assert_not_equal "Robert", bob.name
+    end
+
+    test "being refused for removing your own access saves nothing else either" do
+      assert_no_enqueued_emails do
+        patch admin_user_path(@admin), params: {
+          user: {email_address: "moved@example.com", group_ids: ["", groups(:editor_group).id]}
+        }
+      end
+
+      assert_response :unprocessable_entity
+      assert_equal "two@example.com", @admin.reload.email_address
+      assert @admin.admin?
+    end
+
+    test "claims for one application come back as they were typed when refused" do
+      app = Application.active.oidc.first
+      bob = users(:bob)
+
+      assert_no_difference -> { ApplicationUserClaim.count } do
+        post update_application_claims_admin_user_path(bob), params: {application_id: app.id, custom_claims: '{"role": '}
+      end
+
+      assert_response :unprocessable_entity
+      assert_match "Claims for #{app.name} not saved", response.body
+      assert_select "details[open] input[name=application_id][value='#{app.id}']"
+      assert_equal ['{"role":'], css_select("textarea[name=custom_claims]").map { |box| box.text.strip }.compact_blank
+
+      post update_application_claims_admin_user_path(bob), params: {application_id: app.id, custom_claims: '{"role": "editor"}'}
+      assert_equal({"role" => "editor"}, app.custom_claims_for_user(bob))
+    end
+
     test "create without auto_assign param auto-joins everyone" do
       post admin_users_path, params: {
         user: {email_address: "newbie@example.com"}

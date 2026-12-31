@@ -89,6 +89,41 @@ module Admin
       assert_equal [app], Group.find_by(name: "new group").applications
     end
 
+    test "a new group refused for an error keeps the form as it was sent" do
+      sent = {
+        name: "Readers", description: "Who reads", auto_assign: "1",
+        user_ids: [users(:bob).id], application_ids: [applications(:kavita_app).id], custom_claims: '{"team": '
+      }
+
+      assert_no_difference -> { Group.count } do
+        post admin_groups_path, params: {group: sent}
+      end
+
+      assert_response :unprocessable_entity
+      assert_select "input[name='group[name]'][value=Readers]"
+      assert_equal "Who reads", text_in("group[description]")
+      assert_equal ["1"], checked_values("group[auto_assign]")
+      assert_equal [users(:bob).id.to_s], checked_values("group[user_ids][]")
+      assert_equal [applications(:kavita_app).id.to_s], checked_values("group[application_ids][]")
+      assert_equal '{"team":', text_in("group[custom_claims]")
+    end
+
+    test "an edit refused for an error keeps the form as it was sent, and saves none of it" do
+      @group.update!(users: [users(:alice)], applications: [applications(:kavita_app)])
+
+      patch admin_group_path(@group), params: {
+        group: {name: "", description: "Changed", user_ids: [users(:bob).id], custom_claims: '{"team": "backend"}'}
+      }
+
+      assert_response :unprocessable_entity
+      assert_equal "Changed", text_in("group[description]")
+      assert_equal [users(:bob).id.to_s], checked_values("group[user_ids][]")
+      assert_empty checked_values("group[application_ids][]")
+      assert_equal({"team" => "backend"}, JSON.parse(text_in("group[custom_claims]")))
+      assert_equal [users(:alice)], @group.reload.users.to_a
+      assert_equal [applications(:kavita_app)], @group.applications.to_a
+    end
+
     test "can mark a group as auto_assign and admin" do
       patch admin_group_path(@group), params: {
         group: {name: @group.name, auto_assign: "1", admin: "1"}
